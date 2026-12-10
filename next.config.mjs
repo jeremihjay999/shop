@@ -1,21 +1,21 @@
 /** @type {import('next').NextConfig} */
 const nextConfig = {
+  turbopack: {},
   images: {
     remotePatterns: [
       { protocol: 'https', hostname: 'fecy.co.ke' },
       { protocol: 'https', hostname: '**.fecy.co.ke' },
     ],
   },
-  // Tell webpack that these Node.js modules are server-side only
-  // and should never be bundled into client-side code
+  // webpack config retained for compatibility when building without Turbopack
   webpack: (config, { isServer }) => {
     if (!isServer) {
       config.resolve.fallback = {
         ...config.resolve.fallback,
-        dns:        false,
-        net:        false,
-        tls:        false,
-        fs:         false,
+        dns:           false,
+        net:           false,
+        tls:           false,
+        fs:            false,
         child_process: false,
       }
     }
