@@ -78,7 +78,7 @@ export async function POST(request: NextRequest) {
     const conn = await connectTenantDB(tenant.mongoUri)
 
     // Resolve owner userId dynamically — no hardcoded ID
-    const owner = await conn.db.collection('users').findOne(
+    const owner = await conn.db!.collection('users').findOne(
       { role: 'admin' },
       { projection: { _id: 1 } }
     ) as any

@@ -6,6 +6,7 @@ import {
   getCategoryMenu,
   getHomepageSections,
   getBrandsAndCategories,
+  type Product,
 } from '@/lib/products'
 import { CatalogueClient }     from '@/components/catalogue-client'
 import { Hero }                from '@/components/hero'
@@ -32,7 +33,7 @@ export default async function HomePage() {
   ])
 
   const error           = pageResult.status === 'rejected'
-  const initialProducts = pageResult.status === 'fulfilled' ? pageResult.value.products : []
+  const initialProducts = pageResult.status === 'fulfilled' ? pageResult.value.products : [] as Product[]
   const initialTotal    = pageResult.status === 'fulfilled' ? pageResult.value.total    : 0
 
   const categories = menuData.status === 'fulfilled'
@@ -107,8 +108,6 @@ export default async function HomePage() {
             <CatalogueClient
               initialProducts={initialProducts}
               initialTotal={initialTotal}
-              categories={categories}
-              branches={branches}
             />
           </Suspense>
         )}

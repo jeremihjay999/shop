@@ -16,14 +16,14 @@ export async function GET() {
       conn = await connectTenantDB(tenant.mongoUriFallback)
     }
 
-    const owner = await conn.db.collection('users').findOne(
+    const owner = await conn.db!.collection('users').findOne(
       { role: 'admin' },
       { projection: { _id: 1 } }
     ) as any
     if (!owner) return NextResponse.json({ items: [] })
 
     // Pull only the fields needed for client-side search — no inventory, no branches
-    const raw = await conn.db.collection('products')
+    const raw = await conn.db!.collection('products')
       .find({ userId: owner._id })
       .project({
         _id:          1,

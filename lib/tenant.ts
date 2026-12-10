@@ -15,7 +15,7 @@ export interface TenantInfo {
 export async function getTenantBySlug(slug: string): Promise<TenantInfo | null> {
   try {
     const conn   = await connectAdminDB()
-    const tenant = await conn.db.collection('tenants').findOne({
+    const tenant = await conn.db!.collection('tenants').findOne({
       subdomain: slug.toLowerCase().trim(),
       isActive:  true,
     }) as any

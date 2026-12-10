@@ -1,6 +1,14 @@
 import mongoose from 'mongoose'
 import { connectTenantDB } from './db'
 
+// ── Branch stock ──────────────────────────────────────────────────────────────
+export interface BranchStock {
+  branchId:   string
+  branchName: string
+  stock:      number
+}
+
+// ── Product ───────────────────────────────────────────────────────────────────
 export interface Product {
   _id:          string
   productName:  string
@@ -43,14 +51,14 @@ export async function getProducts(
   }
 
   // ── Resolve owner — no hardcoded userId ───────────────────────────────────
-  const owner = await conn.db.collection('users').findOne(
+  const owner = await conn.db!.collection('users').findOne(
     { role: 'admin' },
     { projection: { _id: 1 } }
   ) as any
 
   if (!owner) {
     console.error('[products] No admin user found in tenant DB')
-    return []
+    return { products: [], total: 0, page: params?.page ?? 1, limit: params?.limit ?? 24 }
   }
 
   const ownerId = owner._id
@@ -74,14 +82,14 @@ export async function getProducts(
 
   // ── Fetch products — strip internal pricing fields ────────────────────────
   const [raw, total] = await Promise.all([
-    conn.db.collection('products')
+    conn.db!.collection('products')
       .find(query)
       .project({ buyingPrice: 0, wholeSale: 0 })
       .sort({ productName: 1 })
       .skip(skip)
       .limit(PAGE_LIMIT)
       .toArray(),
-    conn.db.collection('products').countDocuments(query),
+    conn.db!.collection('products').countDocuments(query),
   ])
 
   console.log(`[products] found ${total} total, returning ${raw.length} (page ${params?.page ?? 1})`)
@@ -89,7 +97,7 @@ export async function getProducts(
   if (raw.length === 0) return { products: [], total, page: params?.page ?? 1, limit: PAGE_LIMIT }
 
   // ── Per-branch stock (product_inventory) ──────────────────────────────────
-  const inventories = await conn.db.collection('product_inventory')
+  const inventories = await conn.db!.collection('product_inventory')
     .find({ userId: ownerId })
     .toArray()
 
@@ -98,7 +106,7 @@ export async function getProducts(
   )]
 
   const branchDocs = branchIds.length
-    ? await conn.db.collection('branches')
+    ? await conn.db!.collection('branches')
         .find({ _id: { $in: branchIds.map(id => new mongoose.Types.ObjectId(id)) } })
         .project({ _id: 1, name: 1 })
         .toArray()
@@ -169,14 +177,14 @@ export async function getCategoryMenu(
   }
 
   // Resolve owner
-  const owner = await conn.db.collection('users').findOne(
+  const owner = await conn.db!.collection('users').findOne(
     { role: 'admin' },
     { projection: { _id: 1 } }
   ) as any
   if (!owner) return []
 
   // Aggregate: group by category, collect distinct productNames
-  const rows = await conn.db.collection('products').aggregate([
+  const rows = await conn.db!.collection('products').aggregate([
     { $match: { userId: owner._id } },
     { $group: {
         _id: '$category',
@@ -209,7 +217,7 @@ async function connectForHome(mongoUri: string, mongoUriFallback: string) {
   } catch {
     conn = await connectTenantDB(mongoUriFallback)
   }
-  const owner = await conn.db.collection('users').findOne(
+  const owner = await conn.db!.collection('users').findOne(
     { role: 'admin' },
     { projection: { _id: 1 } }
   ) as any
@@ -244,7 +252,7 @@ export async function getHomepageSections(
 
   const [topDeals, newArrivals, recommended] = await Promise.all([
     // Top Deals — cheapest in-stock products
-    conn.db.collection('products')
+    conn.db!.collection('products')
       .find(base)
       .project(proj)
       .sort({ sellingPrice: 1 })
@@ -252,7 +260,7 @@ export async function getHomepageSections(
       .toArray(),
 
     // New Arrivals — most recently added
-    conn.db.collection('products')
+    conn.db!.collection('products')
       .find(base)
       .project(proj)
       .sort({ createdAt: -1 })
@@ -260,7 +268,7 @@ export async function getHomepageSections(
       .toArray(),
 
     // Recommended — random sample
-    conn.db.collection('products')
+    conn.db!.collection('products')
       .aggregate([
         { $match: base },
         { $project: proj },
@@ -289,7 +297,7 @@ export async function getProductById(
     conn = await connectTenantDB(mongoUriFallback)
   }
 
-  const owner = await conn.db.collection('users').findOne(
+  const owner = await conn.db!.collection('users').findOne(
     { role: 'admin' },
     { projection: { _id: 1 } }
   ) as any
@@ -302,14 +310,14 @@ export async function getProductById(
     return null  // invalid id format
   }
 
-  const p = await conn.db.collection('products').findOne(
+  const p = await conn.db!.collection('products').findOne(
     { _id: oid, userId: owner._id },
     { projection: { buyingPrice: 0, wholeSale: 0 } }
   ) as any
   if (!p) return null
 
   // Fetch branch stock
-  const inventories = await conn.db.collection('product_inventory')
+  const inventories = await conn.db!.collection('product_inventory')
     .find({ userId: owner._id, productId: oid })
     .toArray()
 
@@ -318,7 +326,7 @@ export async function getProductById(
   )]
 
   const branchDocs = branchIds.length
-    ? await conn.db.collection('branches')
+    ? await conn.db!.collection('branches')
         .find({ _id: { $in: branchIds.map(bid => new mongoose.Types.ObjectId(bid)) } })
         .project({ _id: 1, name: 1 })
         .toArray()
@@ -359,18 +367,18 @@ export async function getBrandsAndCategories(
     conn = await connectTenantDB(mongoUriFallback)
   }
 
-  const owner = await conn.db.collection('users').findOne(
+  const owner = await conn.db!.collection('users').findOne(
     { role: 'admin' },
     { projection: { _id: 1 } }
   ) as any
   if (!owner) return { brands: [], categories: [] }
 
   const [brands, categories] = await Promise.all([
-    conn.db.collection('products').distinct('brand', {
+    conn.db!.collection('products').distinct('brand', {
       userId: owner._id,
       brand:  { $nin: [null, ''] },
     }),
-    conn.db.collection('products').distinct('category', {
+    conn.db!.collection('products').distinct('category', {
       userId:   owner._id,
       category: { $nin: [null, ''] },
     }),
