@@ -27,6 +27,7 @@ export default async function RootLayout({ children }: { children: React.ReactNo
   const phone    = tenant?.phone    ?? ''
   const email    = tenant?.email    ?? ''
   const address  = tenant?.address  ?? ''
+  const whatsapp = tenant?.whatsapp ?? phone ?? ''
 
   // Fetch menu data — empty array on failure, never blocks the page
   let menuData: Awaited<ReturnType<typeof getCategoryMenu>> = []
@@ -54,7 +55,7 @@ export default async function RootLayout({ children }: { children: React.ReactNo
             address={address}
             categories={menuData.map(m => m.category)}
           />
-          <FloatingWidgets whatsappNumber={phone} />
+          <FloatingWidgets whatsappNumber={whatsapp} />
           <ProductModal />
         </CartProvider>
       </body>

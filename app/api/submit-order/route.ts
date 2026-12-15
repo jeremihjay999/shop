@@ -19,10 +19,11 @@ function generateReference(): string {
 
 const onlineOrderSchema = new mongoose.Schema(
   {
-    userId:    mongoose.Schema.Types.ObjectId,
-    reference: String,
-    status:    { type: String, default: 'pending' },
-    customer:  { name: String, phone: String, delivery: String, notes: String },
+    userId:     mongoose.Schema.Types.ObjectId,
+    customerId: { type: mongoose.Schema.Types.ObjectId, default: null },
+    reference:  String,
+    status:     { type: String, default: 'pending' },
+    customer:   { name: String, phone: String, delivery: String, notes: String },
     items: [{
       productId:    mongoose.Schema.Types.ObjectId,
       productName:  String,
@@ -40,6 +41,23 @@ const onlineOrderSchema = new mongoose.Schema(
     paidAt:     { type: Date, default: null },
   },
   { collection: 'online_orders', timestamps: true }
+)
+
+const customerSchema = new mongoose.Schema(
+  {
+    userId:         mongoose.Schema.Types.ObjectId,
+    name:           { type: String, required: true, trim: true },
+    phone:          { type: String, default: '', trim: true },
+    email:          { type: String, default: '' },
+    idNumber:       { type: String, default: '' },
+    creditBalance:  { type: Number, default: 0 },
+    creditLimit:    { type: Number, default: 0 },
+    depositBalance: { type: Number, default: 0 },
+    ledger:         { type: Array, default: [] },
+    source:         { type: String, enum: ['pos', 'online_store'], default: 'online_store' },
+    createdAt:      { type: Date, default: Date.now },
+  },
+  { collection: 'customers' }
 )
 
 const notificationSchema = new mongoose.Schema(
@@ -89,11 +107,36 @@ export async function POST(request: NextRequest) {
     const ownerId   = owner._id
     const reference = generateReference()
 
-    const OnlineOrder = conn.models.OnlineOrder || conn.model('OnlineOrder', onlineOrderSchema)
+    const OnlineOrder  = conn.models.OnlineOrder      || conn.model('OnlineOrder',  onlineOrderSchema)
     const Notification = conn.models.StoreNotification || conn.model('StoreNotification', notificationSchema)
+    const Customer     = conn.models.Customer          || conn.model('Customer',     customerSchema)
+
+    // ── Upsert customer by phone (fire-and-forget after order) ───────────────
+    // We resolve the customerId before creating the order so we can store it.
+    let customerId: mongoose.Types.ObjectId | null = null
+    try {
+      const phone = customer.phone.trim()
+      const existing = await Customer.findOne({ userId: ownerId, phone })
+      if (existing) {
+        customerId = existing._id
+      } else {
+        const created = await Customer.create({
+          userId:  ownerId,
+          name:    customer.name.trim(),
+          phone,
+          email:   customer.email?.trim() || '',
+          source:  'online_store',
+        })
+        customerId = created._id
+      }
+    } catch (customerErr: any) {
+      // Non-fatal — order still goes through even if customer upsert fails
+      console.warn('[submit-order] customer upsert failed:', customerErr.message)
+    }
 
     const order = await OnlineOrder.create({
       userId:    ownerId,
+      customerId,
       reference,
       status:    'pending',
       customer: {

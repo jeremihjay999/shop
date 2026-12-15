@@ -247,7 +247,22 @@ export async function getHomepageSections(
   const { conn, ownerId } = await connectForHome(mongoUri, mongoUriFallback)
   if (!ownerId) return { topDeals: [], newArrivals: [], recommended: [] }
 
-  const base = { userId: ownerId, stock: { $gt: 0 } }
+  // ── Resolve in-stock product IDs ─────────────────────────────────────────
+  // Aggregate total stock per product across all branches, keep only > 0
+  const stockAgg = await conn.db!.collection('product_inventory')
+    .aggregate([
+      { $match: { userId: ownerId } },
+      { $group: { _id: '$productId', totalStock: { $sum: '$stock' } } },
+      { $match: { totalStock: { $gt: 0 } } },
+    ])
+    .toArray()
+
+  const inStockIds = stockAgg.map((r: any) => r._id)
+
+  const base = inStockIds.length > 0
+    ? { userId: ownerId, _id: { $in: inStockIds } }
+    : { userId: ownerId }   // fallback: no inventory data, show all
+
   const proj = { buyingPrice: 0, wholeSale: 0 }
 
   const [topDeals, newArrivals, recommended] = await Promise.all([

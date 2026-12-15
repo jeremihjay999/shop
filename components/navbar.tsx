@@ -49,23 +49,26 @@ export function ShopNavbar({ shopName, logo, menuData }: Props) {
       <div className="max-w-7xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4">
 
         {/* Brand */}
-        <Link href="/" className="shrink-0 flex items-start gap-1 group">
-          {logoUrl ? (
+        <Link href="/" className="shrink-0 flex items-center gap-2.5 group">
+          {logoUrl && (
             // eslint-disable-next-line @next/next/no-img-element
-            <img src={logoUrl} alt={shopName} className="h-9 w-auto object-contain" />
-          ) : (
-            <div className="relative">
-              <span
-                className="text-2xl font-black italic tracking-tight uppercase leading-none text-white group-hover:text-gray-200 transition-colors"
-                style={{ letterSpacing: '-0.02em' }}
-              >
-                {shopName}
-              </span>
-              <span className="absolute -top-1 -right-3 text-[8px] font-bold bg-white text-black rounded-full w-3.5 h-3.5 flex items-center justify-center leading-none">
-                TM
-              </span>
-            </div>
+            <img
+              src={logoUrl}
+              alt={shopName}
+              className="h-9 w-9 rounded-full object-cover border border-white/20"
+            />
           )}
+          <div className="relative">
+            <span
+              className="text-2xl font-black italic tracking-tight uppercase leading-none text-white group-hover:text-gray-200 transition-colors"
+              style={{ letterSpacing: '-0.02em' }}
+            >
+              {shopName}
+            </span>
+            <span className="absolute -top-1 -right-3 text-[8px] font-bold bg-white text-black rounded-full w-3.5 h-3.5 flex items-center justify-center leading-none">
+              TM
+            </span>
+          </div>
         </Link>
 
         {/* Search — desktop */}
