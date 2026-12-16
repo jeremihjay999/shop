@@ -259,6 +259,11 @@ export async function getHomepageSections(
 
   const inStockIds = stockAgg.map((r: any) => r._id)
 
+  // Build a map of productId → totalStock so cards show correct stock status
+  const stockMap = new Map<string, number>(
+    stockAgg.map((r: any) => [r._id.toString(), r.totalStock as number])
+  )
+
   const base = inStockIds.length > 0
     ? { userId: ownerId, _id: { $in: inStockIds } }
     : { userId: ownerId }   // fallback: no inventory data, show all
@@ -266,36 +271,25 @@ export async function getHomepageSections(
   const proj = { buyingPrice: 0, wholeSale: 0 }
 
   const [topDeals, newArrivals, recommended] = await Promise.all([
-    // Top Deals — cheapest in-stock products
     conn.db!.collection('products')
-      .find(base)
-      .project(proj)
-      .sort({ sellingPrice: 1 })
-      .limit(13)
-      .toArray(),
-
-    // New Arrivals — most recently added
+      .find(base).project(proj).sort({ sellingPrice: 1 }).limit(13).toArray(),
     conn.db!.collection('products')
-      .find(base)
-      .project(proj)
-      .sort({ createdAt: -1 })
-      .limit(13)
-      .toArray(),
-
-    // Recommended — random sample
+      .find(base).project(proj).sort({ createdAt: -1 }).limit(13).toArray(),
     conn.db!.collection('products')
-      .aggregate([
-        { $match: base },
-        { $project: proj },
-        { $sample: { size: 13 } },
-      ])
+      .aggregate([{ $match: base }, { $project: proj }, { $sample: { size: 13 } }])
       .toArray(),
   ])
 
+  // Attach total stock from the aggregate — no extra DB query needed
+  const map = (p: any): Product => ({
+    ...mapProduct(p),
+    stock: stockMap.get(p._id.toString()) ?? 0,
+  })
+
   return {
-    topDeals:    topDeals.map(mapProduct),
-    newArrivals: newArrivals.map(mapProduct),
-    recommended: recommended.map(mapProduct),
+    topDeals:    topDeals.map(map),
+    newArrivals: newArrivals.map(map),
+    recommended: recommended.map(map),
   }
 }
 
