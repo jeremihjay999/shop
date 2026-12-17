@@ -75,6 +75,18 @@ const notificationSchema = new mongoose.Schema(
   { collection: 'notifications', timestamps: true }
 )
 
+// MongoDB may reject non-ObjectId ids (e.g. legacy/custom POS ids or stale
+// localStorage carts). Coerce to ObjectId when valid, otherwise store null so
+// the order is still accepted.
+function toObjectId(value: unknown): mongoose.Types.ObjectId | null {
+  if (typeof value !== 'string' || !mongoose.Types.ObjectId.isValid(value)) return null
+  try {
+    return new mongoose.Types.ObjectId(value)
+  } catch {
+    return null
+  }
+}
+
 export async function POST(request: NextRequest) {
   try {
     const body = await request.json()
@@ -146,7 +158,7 @@ export async function POST(request: NextRequest) {
         notes:    customer.notes?.trim()    || '',
       },
       items: items.map((i: any) => ({
-        productId:    i.productId ? new mongoose.Types.ObjectId(i.productId) : null,
+        productId:    toObjectId(i.productId),
         productName:  String(i.productName  || '').trim(),
         sellingPrice: Number(i.sellingPrice) || 0,
         quantity:     Math.max(1, parseInt(i.quantity) || 1),
@@ -154,7 +166,7 @@ export async function POST(request: NextRequest) {
       })),
       subtotal:   Number(subtotal) || 0,
       total:      Number(total)    || 0,
-      branchId:   branchId ? new mongoose.Types.ObjectId(branchId) : null,
+      branchId:   toObjectId(branchId),
       branchName: branchName || '',
       source:     'online_store',
     })
