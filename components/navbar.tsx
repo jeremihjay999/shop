@@ -49,23 +49,23 @@ export function ShopNavbar({ shopName, logo, menuData }: Props) {
       <div className="max-w-7xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4">
 
         {/* Brand */}
-        <Link href="/" className="shrink-0 flex items-center gap-2.5 group">
+        <Link href="/" className="flex items-center gap-2.5 group min-w-0 flex-1 md:flex-none md:shrink-0">
           {logoUrl && (
             // eslint-disable-next-line @next/next/no-img-element
             <img
               src={logoUrl}
               alt={shopName}
-              className="h-9 w-9 rounded-full object-cover border border-white/20"
+              className="h-9 w-9 rounded-full object-cover border border-white/20 shrink-0"
             />
           )}
-          <div className="relative">
+          <div className="relative min-w-0">
             <span
-              className="text-2xl font-black italic tracking-tight uppercase leading-none text-white group-hover:text-gray-200 transition-colors"
+              className="block text-lg sm:text-2xl font-black italic tracking-tight uppercase leading-none text-white group-hover:text-gray-200 transition-colors truncate"
               style={{ letterSpacing: '-0.02em' }}
             >
               {shopName}
             </span>
-            <span className="absolute -top-1 -right-3 text-[8px] font-bold bg-white text-black rounded-full w-3.5 h-3.5 flex items-center justify-center leading-none">
+            <span className="hidden sm:flex absolute -top-1 -right-3 text-[8px] font-bold bg-white text-black rounded-full w-3.5 h-3.5 items-center justify-center leading-none">
               TM
             </span>
           </div>

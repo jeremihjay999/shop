@@ -59,11 +59,11 @@ export default async function ProductsPage({ searchParams }: Props) {
           >
             <ArrowLeft size={20} />
           </Link>
-          <div>
-            <h1 className="text-xl font-black uppercase tracking-wide text-gray-900">
+          <div className="min-w-0 flex-1">
+            <h1 className="text-xl font-black uppercase tracking-wide text-gray-900 truncate">
               {heading}
             </h1>
-            <p className="text-xs text-gray-400 mt-0.5">
+            <p className="text-xs text-gray-400 mt-0.5 truncate">
               {initialTotal} product{initialTotal !== 1 ? 's' : ''}
               {category && ` in ${category}`}
             </p>

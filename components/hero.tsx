@@ -124,7 +124,7 @@ export function Hero() {
       {/* ── Left arrow ──────────────────────────────────────────────────── */}
       <button
         onClick={prev}
-        className="absolute left-3 top-1/2 -translate-y-1/2 z-20 w-10 h-10 rounded-full bg-white/40 hover:bg-white/70 backdrop-blur-sm flex items-center justify-center text-black transition-colors"
+        className="absolute left-2 sm:left-3 top-1/2 -translate-y-1/2 z-20 w-8 h-8 sm:w-10 sm:h-10 rounded-full bg-white/40 hover:bg-white/70 backdrop-blur-sm flex items-center justify-center text-black transition-colors"
         aria-label="Previous slide"
       >
         <ChevronLeft size={20} />
@@ -133,7 +133,7 @@ export function Hero() {
       {/* ── Right arrow ─────────────────────────────────────────────────── */}
       <button
         onClick={next}
-        className="absolute right-3 top-1/2 -translate-y-1/2 z-20 w-10 h-10 rounded-full bg-white/40 hover:bg-white/70 backdrop-blur-sm flex items-center justify-center text-black transition-colors"
+        className="absolute right-2 sm:right-3 top-1/2 -translate-y-1/2 z-20 w-8 h-8 sm:w-10 sm:h-10 rounded-full bg-white/40 hover:bg-white/70 backdrop-blur-sm flex items-center justify-center text-black transition-colors"
         aria-label="Next slide"
       >
         <ChevronRight size={20} />

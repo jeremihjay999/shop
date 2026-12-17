@@ -309,8 +309,8 @@ export function ProductPageClient({ product, shopName, whatsapp }: Props) {
               }
             </button>
 
-            {/* Share + WhatsApp enquiry */}
-            <div className="flex gap-2">
+            {/* Share + WhatsApp enquiry — stacks at very narrow widths */}
+            <div className="flex flex-col min-[380px]:flex-row gap-2">
               <button
                 onClick={handleShare}
                 className="flex-1 flex items-center justify-center gap-1.5 py-2.5 border border-gray-300 text-xs font-bold uppercase tracking-widest text-gray-600 hover:border-black hover:text-black transition-colors"

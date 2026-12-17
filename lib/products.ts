@@ -30,6 +30,51 @@ export interface ProductPage {
   limit:    number
 }
 
+// ── Process-level caches ─────────────────────────────────────────────────────
+// Short-TTL memoisation for hot per-request lookups (owner id) and the whole-
+// catalogue facet scans (category menu / brands / categories) that the layout
+// and homepage previously ran as duplicate aggregations.
+
+type CacheEntry = { p: Promise<any>; expires: number }
+const CACHE_TTL_MS = 60_000
+
+const ownerCache = new Map<string, CacheEntry>()
+const facetCache = new Map<string, CacheEntry>()
+
+function cached<T>(map: Map<string, CacheEntry>, key: string, fn: () => Promise<T>): Promise<T> {
+  const hit = map.get(key)
+  if (hit && hit.expires > Date.now()) return hit.p as Promise<T>
+  const p = fn().catch(err => { map.delete(key); throw err })
+  map.set(key, { p, expires: Date.now() + CACHE_TTL_MS })
+  return p as Promise<T>
+}
+
+/** Owner-id lookup memoised per tenant URI — avoids a users.findOne per call. */
+async function getOwnerId(
+  conn: mongoose.Connection,
+  cacheKey: string
+): Promise<mongoose.Types.ObjectId | null> {
+  return cached(ownerCache, cacheKey, async () => {
+    const owner = await conn.db!.collection('users').findOne(
+      { role: 'admin' },
+      { projection: { _id: 1 } }
+    ) as any
+    return owner?._id ?? null
+  })
+}
+
+/** Connects to the tenant DB (primary first, then fallback). */
+async function connectTenant(
+  mongoUri: string,
+  mongoUriFallback: string
+): Promise<mongoose.Connection> {
+  try {
+    return await connectTenantDB(mongoUri)
+  } catch {
+    return await connectTenantDB(mongoUriFallback)
+  }
+}
+
 export async function getProducts(
   mongoUri: string,
   mongoUriFallback: string,
@@ -50,18 +95,13 @@ export async function getProducts(
     }
   }
 
-  // ── Resolve owner — no hardcoded userId ───────────────────────────────────
-  const owner = await conn.db!.collection('users').findOne(
-    { role: 'admin' },
-    { projection: { _id: 1 } }
-  ) as any
+  // ── Resolve owner — memoised per tenant URI ──────────────────────────────
+  const ownerId = await getOwnerId(conn, mongoUri)
 
-  if (!owner) {
+  if (!ownerId) {
     console.error('[products] No admin user found in tenant DB')
     return { products: [], total: 0, page: params?.page ?? 1, limit: params?.limit ?? 24 }
   }
-
-  const ownerId = owner._id
 
   // ── Build query ───────────────────────────────────────────────────────────
   const query: any = { userId: ownerId }
@@ -96,9 +136,12 @@ export async function getProducts(
 
   if (raw.length === 0) return { products: [], total, page: params?.page ?? 1, limit: PAGE_LIMIT }
 
-  // ── Per-branch stock (product_inventory) ──────────────────────────────────
+  // ── Per-branch stock (product_inventory) — scoped to this page's products ─
+  // Fetching only the inventory rows for the ≤24/48 products on the page
+  // replaces the previous full-collection scan (every Load More / filter
+  // request used to re-read and stitch the shop's entire inventory).
   const inventories = await conn.db!.collection('product_inventory')
-    .find({ userId: ownerId })
+    .find({ userId: ownerId, productId: { $in: raw.map((p: any) => p._id) } })
     .toArray()
 
   const branchIds = [...new Set(
@@ -161,46 +204,68 @@ export interface CategoryMenuItem {
   productNames: string[]
 }
 
-export async function getCategoryMenu(
+export interface CatalogFacets {
+  categories: string[]
+  brands:     string[]
+  menu:       CategoryMenuItem[]
+}
+
+async function scanFacets(
   mongoUri: string,
   mongoUriFallback: string
-): Promise<CategoryMenuItem[]> {
-  let conn: mongoose.Connection
-  try {
-    conn = await connectTenantDB(mongoUri)
-  } catch (err: any) {
-    if (mongoUriFallback) {
-      conn = await connectTenantDB(mongoUriFallback)
-    } else {
-      throw err
-    }
-  }
+): Promise<CatalogFacets> {
+  const conn    = await connectTenant(mongoUri, mongoUriFallback)
+  const ownerId = await getOwnerId(conn, mongoUri)
+  if (!ownerId) return { categories: [], brands: [], menu: [] }
 
-  // Resolve owner
-  const owner = await conn.db!.collection('users').findOne(
-    { role: 'admin' },
-    { projection: { _id: 1 } }
-  ) as any
-  if (!owner) return []
-
-  // Aggregate: group by category, collect distinct productNames
+  // Single aggregation: per-category distinct product names AND distinct brands
   const rows = await conn.db!.collection('products').aggregate([
-    { $match: { userId: owner._id } },
+    { $match: { userId: ownerId } },
     { $group: {
-        _id: '$category',
+        _id:          '$category',
         productNames: { $addToSet: '$productName' },
+        brands:       { $addToSet: '$brand' },
     }},
     { $sort: { _id: 1 } },
   ]).toArray()
 
-  return rows
-    .filter((r: any) => r._id)
-    .map((r: any) => ({
-      category:     r._id as string,
-      productNames: (r.productNames as string[])
-        .filter(Boolean)
-        .sort((a, b) => a.localeCompare(b)),
-    }))
+  const brandSet = new Set<string>()
+  const menu: CategoryMenuItem[] = []
+
+  for (const r of rows as any[]) {
+    const category = r._id as string | null
+    const names    = Array.isArray(r.productNames)
+      ? (r.productNames as string[]).filter(Boolean).sort((a, b) => a.localeCompare(b))
+      : []
+    const catBrands = Array.isArray(r.brands)
+      ? (r.brands as string[]).filter(Boolean)
+      : []
+    for (const b of catBrands) brandSet.add(b)
+
+    if (category && names.length > 0) {
+      menu.push({ category, productNames: names })
+    }
+  }
+
+  return {
+    categories: menu.map(m => m.category),
+    brands:     Array.from(brandSet).sort((a, b) => a.localeCompare(b)),
+    menu,
+  }
+}
+
+async function getCatalogFacets(
+  mongoUri: string,
+  mongoUriFallback: string
+): Promise<CatalogFacets> {
+  return cached(facetCache, mongoUri, () => scanFacets(mongoUri, mongoUriFallback))
+}
+
+export async function getCategoryMenu(
+  mongoUri: string,
+  mongoUriFallback: string
+): Promise<CategoryMenuItem[]> {
+  return (await getCatalogFacets(mongoUri, mongoUriFallback)).menu
 }
 
 // ── Homepage sections ─────────────────────────────────────────────────────────
@@ -211,17 +276,9 @@ export interface HomeSection {
 
 // Shared helper — connect once, reuse across all three section queries
 async function connectForHome(mongoUri: string, mongoUriFallback: string) {
-  let conn: mongoose.Connection
-  try {
-    conn = await connectTenantDB(mongoUri)
-  } catch {
-    conn = await connectTenantDB(mongoUriFallback)
-  }
-  const owner = await conn.db!.collection('users').findOne(
-    { role: 'admin' },
-    { projection: { _id: 1 } }
-  ) as any
-  return { conn, ownerId: owner?._id ?? null }
+  const conn    = await connectTenant(mongoUri, mongoUriFallback)
+  const ownerId = await getOwnerId(conn, mongoUri)
+  return { conn, ownerId }
 }
 
 function mapProduct(p: any): Product {
@@ -306,11 +363,8 @@ export async function getProductById(
     conn = await connectTenantDB(mongoUriFallback)
   }
 
-  const owner = await conn.db!.collection('users').findOne(
-    { role: 'admin' },
-    { projection: { _id: 1 } }
-  ) as any
-  if (!owner) return null
+  const ownerId = await getOwnerId(conn, mongoUri)
+  if (!ownerId) return null
 
   let oid: mongoose.Types.ObjectId
   try {
@@ -320,14 +374,14 @@ export async function getProductById(
   }
 
   const p = await conn.db!.collection('products').findOne(
-    { _id: oid, userId: owner._id },
+    { _id: oid, userId: ownerId },
     { projection: { buyingPrice: 0, wholeSale: 0 } }
   ) as any
   if (!p) return null
 
   // Fetch branch stock
   const inventories = await conn.db!.collection('product_inventory')
-    .find({ userId: owner._id, productId: oid })
+    .find({ userId: ownerId, productId: oid })
     .toArray()
 
   const branchIds = [...new Set(
@@ -364,37 +418,11 @@ export async function getProductById(
   }
 }
 
-// ── Brands and categories for collections/top-brands sections ────────────────
+// ── Brands and categories — served from the same cached facet scan ──────────
 export async function getBrandsAndCategories(
   mongoUri: string,
   mongoUriFallback: string
 ): Promise<{ brands: string[]; categories: string[] }> {
-  let conn: mongoose.Connection
-  try {
-    conn = await connectTenantDB(mongoUri)
-  } catch {
-    conn = await connectTenantDB(mongoUriFallback)
-  }
-
-  const owner = await conn.db!.collection('users').findOne(
-    { role: 'admin' },
-    { projection: { _id: 1 } }
-  ) as any
-  if (!owner) return { brands: [], categories: [] }
-
-  const [brands, categories] = await Promise.all([
-    conn.db!.collection('products').distinct('brand', {
-      userId: owner._id,
-      brand:  { $nin: [null, ''] },
-    }),
-    conn.db!.collection('products').distinct('category', {
-      userId:   owner._id,
-      category: { $nin: [null, ''] },
-    }),
-  ])
-
-  return {
-    brands:     (brands as string[]).filter(Boolean).sort(),
-    categories: (categories as string[]).filter(Boolean).sort(),
-  }
+  const facets = await getCatalogFacets(mongoUri, mongoUriFallback)
+  return { brands: facets.brands, categories: facets.categories }
 }

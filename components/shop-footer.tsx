@@ -59,6 +59,17 @@ function YouTubeIcon() {
   )
 }
 
+function TikTokIcon() {
+  return (
+    <svg width="28" height="28" viewBox="0 0 28 28" fill="none" xmlns="http://www.w3.org/2000/svg">
+      <rect width="28" height="28" rx="6" fill="#010101"/>
+      <path d="M19.6 10.9a5.4 5.4 0 01-3.2-1v6.2a4.7 4.7 0 11-4.7-4.7c.26 0 .52.02.77.07v2.45a2.3 2.3 0 101.6 2.2V5.5h2.33a3.6 3.6 0 00.06.62 4.1 4.1 0 002.2 2.87c.35.15.72.24 1.1.26v1.65a5.6 5.6 0 01-.06 0z" fill="#25F4EE"/>
+      <path d="M19.4 9.25a4.1 4.1 0 01-2.2-2.87 3.6 3.6 0 00-.06-.62h-2.33v11.15a2.3 2.3 0 10-1.6-2.2v-2.45a5.4 5.4 0 104.7 5.4v-6.2a5.4 5.4 0 003.2 1V9.5a3.9 3.9 0 01-1.71-.25z" fill="#FE2C55"/>
+      <path d="M19.6 10.9a5.4 5.4 0 01-3.2-1v6.2a4.7 4.7 0 11-4.7-4.7c.26 0 .52.02.77.07v2.45a2.3 2.3 0 101.6 2.2V5.5h2.33a3.6 3.6 0 00.06.62 4.1 4.1 0 002.2 2.87c.35.15.72.24 1.1.26v1.65z" fill="#fff"/>
+    </svg>
+  )
+}
+
 // ── Props ─────────────────────────────────────────────────────────────────────
 
 interface Props {
@@ -102,12 +113,14 @@ export function ShopFooter({ shopName, phone, email, address, categories }: Prop
   const facebookUrl  = process.env.NEXT_PUBLIC_FACEBOOK_URL  || ''
   const whatsappUrl  = process.env.NEXT_PUBLIC_WHATSAPP_URL  || ''
   const youtubeUrl   = process.env.NEXT_PUBLIC_YOUTUBE_URL   || ''
+  const tiktokUrl    = process.env.NEXT_PUBLIC_TIKTOK_URL    || ''
 
   const socialLinks = [
     { url: instagramUrl, Icon: InstagramIcon, label: 'Instagram' },
     { url: facebookUrl,  Icon: FacebookIcon,  label: 'Facebook'  },
     { url: whatsappUrl,  Icon: WhatsAppIcon,  label: 'WhatsApp'  },
     { url: youtubeUrl,   Icon: YouTubeIcon,   label: 'YouTube'   },
+    { url: tiktokUrl,    Icon: TikTokIcon,     label: 'TikTok'    },
   ].filter(s => s.url)
 
   const visibleCategories = shopMore ? categories : categories.slice(0, SHOW_COUNT)

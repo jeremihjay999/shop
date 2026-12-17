@@ -3,6 +3,7 @@
 import Link from 'next/link'
 import { Trash2, Plus, Minus, ShoppingBag, ArrowRight, Package } from 'lucide-react'
 import { useCart } from '@/context/cart-context'
+import { resolveImage } from '@/lib/products'
 import { formatPrice } from '@/lib/utils'
 
 export default function CartPage() {
@@ -39,13 +40,13 @@ export default function CartPage() {
         {items.map(item => (
           <div
             key={`${item.productId}__${item.branchId}`}
-            className="flex gap-4 p-4 bg-white"
+            className="flex flex-wrap gap-4 p-4 bg-white"
           >
             {/* Image */}
             <div className="w-16 h-16 bg-gray-50 border border-gray-100 flex items-center justify-center shrink-0 overflow-hidden">
-              {item.imageUrl ? (
+              {resolveImage(item.imageUrl) ? (
                 // eslint-disable-next-line @next/next/no-img-element
-                <img src={item.imageUrl} alt={item.productName} className="w-full h-full object-contain p-1" />
+                <img src={resolveImage(item.imageUrl) as string} alt={item.productName} className="w-full h-full object-contain p-1" />
               ) : (
                 <Package size={22} className="text-gray-300" />
               )}
@@ -72,14 +73,14 @@ export default function CartPage() {
               <div className="flex items-center border border-gray-200">
                 <button
                   onClick={() => updateQty(item.productId, item.branchId, item.quantity - 1)}
-                  className="w-7 h-7 flex items-center justify-center text-gray-500 hover:bg-gray-100 transition-colors"
+                  className="w-8 h-8 flex items-center justify-center text-gray-500 hover:bg-gray-100 transition-colors"
                 >
                   <Minus size={12} />
                 </button>
-                <span className="w-7 text-center text-sm font-semibold text-gray-900">{item.quantity}</span>
+                <span className="w-8 text-center text-sm font-semibold text-gray-900">{item.quantity}</span>
                 <button
                   onClick={() => updateQty(item.productId, item.branchId, item.quantity + 1)}
-                  className="w-7 h-7 flex items-center justify-center text-gray-500 hover:bg-gray-100 transition-colors"
+                  className="w-8 h-8 flex items-center justify-center text-gray-500 hover:bg-gray-100 transition-colors"
                 >
                   <Plus size={12} />
                 </button>

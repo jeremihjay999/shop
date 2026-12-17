@@ -262,10 +262,10 @@ export function SearchBox({ variant = 'dark', onClose }: Props) {
           <button
             type="button"
             onMouseDown={handleSubmit as any}
-            className="w-full flex items-center justify-center gap-1.5 px-3 py-2.5 bg-black hover:bg-gray-900 text-white text-xs font-bold tracking-widest uppercase transition-colors"
+            className="w-full flex items-center justify-center gap-1.5 px-3 py-2.5 bg-black hover:bg-gray-900 text-white text-xs font-bold tracking-widest uppercase transition-colors truncate"
           >
-            <Search size={12} />
-            View all results for &ldquo;{query}&rdquo;
+            <Search size={12} className="shrink-0" />
+            <span className="truncate">View all results for &ldquo;{query}&rdquo;</span>
           </button>
         </div>
       )}
