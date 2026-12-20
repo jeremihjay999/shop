@@ -85,15 +85,19 @@ export function SearchBox({ variant = 'dark', onClose }: Props) {
   const [indexReady,   setIndexReady]   = useState(!!indexCache)
   const [indexLoading, setIndexLoading] = useState(false)
 
-  // Load index on mount
-  useEffect(() => {
+  // Load index lazily — only when the user actually focuses the search box.
+  // Fetching on mount meant every pageview invoked /api/search-index; bots
+  // never execute this anyway, and humans rarely search, so the CDN cache
+  // serves the rare real fetch.
+  function ensureIndex() {
     if (indexCache) { setIndexReady(true); return }
+    if (indexPromise) return
     setIndexLoading(true)
     loadIndex().then(() => {
       setIndexReady(true)
       setIndexLoading(false)
     })
-  }, [])
+  }
 
   // Live search on every keystroke — no debounce, pure client-side
   useEffect(() => {
@@ -188,7 +192,10 @@ export function SearchBox({ variant = 'dark', onClose }: Props) {
             type="text"
             value={query}
             onChange={e => setQuery(e.target.value)}
-            onFocus={() => { if (suggestions.length > 0) setOpen(true) }}
+            onFocus={() => {
+              ensureIndex()
+              if (suggestions.length > 0) setOpen(true)
+            }}
             placeholder="Search products…"
             autoComplete="off"
             className={`w-full pl-9 pr-8 py-2 text-sm focus:outline-none transition-colors

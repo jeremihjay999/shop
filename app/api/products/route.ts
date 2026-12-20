@@ -24,8 +24,9 @@ export async function GET(request: NextRequest) {
 
     return NextResponse.json(result, {
       headers: {
-        // Cache for 2 minutes at the CDN edge — fast repeat loads
-        'Cache-Control': 'public, s-maxage=120, stale-while-revalidate=60',
+        // CDN caches the response itself — bots hitting this route repeatedly
+        // never wake the function once cached.
+        'Cache-Control': 'public, s-maxage=600, stale-while-revalidate=300',
       },
     })
   } catch (err: any) {

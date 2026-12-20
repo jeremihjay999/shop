@@ -6,7 +6,7 @@ import { getTenantBySlug } from '@/lib/tenant'
 import { getProducts, getBrandsAndCategories } from '@/lib/products'
 import { ProductsGrid } from '@/components/products-grid'
 
-export const revalidate = 300
+export const revalidate = 3600
 
 const slug = process.env.SHOP_SLUG || 'shop'
 

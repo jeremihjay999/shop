@@ -1,3 +1,4 @@
+import { unstable_cache } from 'next/cache'
 import { connectAdminDB, connectTenantDB } from './db'
 
 export interface TenantInfo {
@@ -15,14 +16,23 @@ export interface TenantInfo {
 }
 
 // ── Process-level TTL cache ──────────────────────────────────────────────────
-// The root layout resolves the tenant on every uncached render (and also via
-// generateMetadata), so we memoise the whole resolution — promise included —
-// for a short window. Shop settings rarely change mid-session.
+// Two layers:
+//   1. In-process promise memo (per instance) — survives concurrent renders.
+//   2. unstable_cache — persists across requests AND deployments in the Next
+//      data cache, so ISR regenerations and API hits skip the admin-DB
+//      tenant lookup + settings read entirely. Tagged for on-demand flush.
+// Shop settings rarely change; an hour of staleness is fine for the storefront.
 
 type CacheEntry = { p: Promise<any>; expires: number }
 
 const tenantCache = new Map<string, CacheEntry>()
-const TENANT_TTL_MS = 60_000
+const TENANT_TTL_MS = 300_000
+
+const resolveTenantCached = unstable_cache(
+  async (slug: string) => resolveTenant(slug),
+  ['tenant-info'],
+  { tags: ['tenant', 'catalog'], revalidate: 3600 }
+)
 
 function cached<T>(map: Map<string, CacheEntry>, key: string, fn: () => Promise<T>): Promise<T> {
   const hit = map.get(key)
@@ -101,7 +111,9 @@ async function resolveTenant(slug: string): Promise<TenantInfo | null> {
 
 export async function getTenantBySlug(slug: string): Promise<TenantInfo | null> {
   try {
-    return await cached(tenantCache, slug.toLowerCase(), () => resolveTenant(slug))
+    return await cached(tenantCache, slug.toLowerCase(), () =>
+      resolveTenantCached(slug.toLowerCase())
+    )
   } catch (err: any) {
     console.error('[tenant] Failed to resolve tenant:', err.message)
     return null

@@ -116,6 +116,8 @@ function SearchPageInner() {
     loadIndex().then(items => {
       setIndexReady(true)
       setIndexLoading(false)
+      // Expose for keystroke filtering without stale closures
+      window.__searchIndex = items
       // Run initial search if q param was set
       const q = searchParams.get('q') || ''
       if (q.trim().length >= 2) {
@@ -256,13 +258,6 @@ function SearchPageInner() {
 declare global {
   interface Window { __searchIndex?: IndexItem[] }
 }
-
-// Patch loadIndex to also store on window
-const _orig = loadIndex
-;(async () => {
-  const items = await _orig()
-  if (typeof window !== 'undefined') window.__searchIndex = items
-})()
 
 export default function SearchPage() {
   return (

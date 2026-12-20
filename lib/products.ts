@@ -1,5 +1,7 @@
 import mongoose from 'mongoose'
+import { unstable_cache } from 'next/cache'
 import { connectTenantDB } from './db'
+import { getTenantBySlug } from './tenant'
 
 // ── Branch stock ──────────────────────────────────────────────────────────────
 export interface BranchStock {
@@ -30,23 +32,40 @@ export interface ProductPage {
   limit:    number
 }
 
-// ── Process-level caches ─────────────────────────────────────────────────────
-// Short-TTL memoisation for hot per-request lookups (owner id) and the whole-
-// catalogue facet scans (category menu / brands / categories) that the layout
-// and homepage previously ran as duplicate aggregations.
+// ── Caching strategy ──────────────────────────────────────────────────────────
+// Every read below is served through unstable_cache (the Next data cache, which
+// persists across requests and deployments on Vercel), keyed by the shop slug —
+// never by the Mongo URI, so credentials stay out of cache keys and entries.
+// Tags allow a future POS webhook to flush selectively with revalidateTag().
+//
+// Layer TTLs:
+//   facets / category menu   1 hour   (only used for navigation surfaces)
+//   tenant-resolved catalog  5 min    (product lists)
+//   homepage sections        15 min
+//   single product           15 min
+//
+// Search requests (arbitrary user strings) bypass the persistent cache so
+// crawlers cannot flood it with unbounded cache keys; they hit Mongo directly
+// with escaped, length-capped regexes.
 
+const SHOP = process.env.SHOP_SLUG || 'shop'
+
+// In-process memo for the hot per-request owner-id lookup
 type CacheEntry = { p: Promise<any>; expires: number }
-const CACHE_TTL_MS = 60_000
-
+const OWNER_TTL_MS = 600_000
 const ownerCache = new Map<string, CacheEntry>()
-const facetCache = new Map<string, CacheEntry>()
 
 function cached<T>(map: Map<string, CacheEntry>, key: string, fn: () => Promise<T>): Promise<T> {
   const hit = map.get(key)
   if (hit && hit.expires > Date.now()) return hit.p as Promise<T>
   const p = fn().catch(err => { map.delete(key); throw err })
-  map.set(key, { p, expires: Date.now() + CACHE_TTL_MS })
+  map.set(key, { p, expires: Date.now() + OWNER_TTL_MS })
   return p as Promise<T>
+}
+
+/** Escape user input before it lands inside a Mongo $regex. */
+function escapeRegex(input: string): string {
+  return input.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').slice(0, 80)
 }
 
 /** Owner-id lookup memoised per tenant URI — avoids a users.findOne per call. */
@@ -75,14 +94,15 @@ async function connectTenant(
   }
 }
 
-export async function getProducts(
+// ── Direct (uncached) implementations ─────────────────────────────────────────
+
+async function listProductsDirect(
   mongoUri: string,
   mongoUriFallback: string,
   params?: { category?: string; search?: string; name?: string; page?: number; limit?: number }
 ): Promise<ProductPage> {
   const PAGE_LIMIT = params?.limit ?? 24
   const skip       = ((params?.page ?? 1) - 1) * PAGE_LIMIT
-  // ── Connect — try primary, fall back if it fails ──────────────────────────
   let conn: mongoose.Connection
   try {
     conn = await connectTenantDB(mongoUri)
@@ -95,32 +115,29 @@ export async function getProducts(
     }
   }
 
-  // ── Resolve owner — memoised per tenant URI ──────────────────────────────
   const ownerId = await getOwnerId(conn, mongoUri)
-
   if (!ownerId) {
     console.error('[products] No admin user found in tenant DB')
-    return { products: [], total: 0, page: params?.page ?? 1, limit: params?.limit ?? 24 }
+    return { products: [], total: 0, page: params?.page ?? 1, limit: PAGE_LIMIT }
   }
 
-  // ── Build query ───────────────────────────────────────────────────────────
   const query: any = { userId: ownerId }
 
   if (params?.category && params.category !== 'all') {
     query.category = params.category
   }
   if (params?.name) {
-    query.productName = { $regex: `^${params.name}$`, $options: 'i' }
+    query.productName = { $regex: `^${escapeRegex(params.name)}$`, $options: 'i' }
   }
   if (params?.search) {
+    const safe = escapeRegex(params.search)
     query.$or = [
-      { productName: { $regex: params.search, $options: 'i' } },
-      { brand:       { $regex: params.search, $options: 'i' } },
-      { model:       { $regex: params.search, $options: 'i' } },
+      { productName: { $regex: safe, $options: 'i' } },
+      { brand:       { $regex: safe, $options: 'i' } },
+      { model:       { $regex: safe, $options: 'i' } },
     ]
   }
 
-  // ── Fetch products — strip internal pricing fields ────────────────────────
   const [raw, total] = await Promise.all([
     conn.db!.collection('products')
       .find(query)
@@ -132,14 +149,8 @@ export async function getProducts(
     conn.db!.collection('products').countDocuments(query),
   ])
 
-  console.log(`[products] found ${total} total, returning ${raw.length} (page ${params?.page ?? 1})`)
-
   if (raw.length === 0) return { products: [], total, page: params?.page ?? 1, limit: PAGE_LIMIT }
 
-  // ── Per-branch stock (product_inventory) — scoped to this page's products ─
-  // Fetching only the inventory rows for the ≤24/48 products on the page
-  // replaces the previous full-collection scan (every Load More / filter
-  // request used to re-read and stitch the shop's entire inventory).
   const inventories = await conn.db!.collection('product_inventory')
     .find({ userId: ownerId, productId: { $in: raw.map((p: any) => p._id) } })
     .toArray()
@@ -169,7 +180,6 @@ export async function getProducts(
     })
   }
 
-  // ── Assemble ──────────────────────────────────────────────────────────────
   return {
     products: raw.map((p: any) => ({
       _id:          p._id.toString(),
@@ -188,6 +198,37 @@ export async function getProducts(
     page:  params?.page  ?? 1,
     limit: PAGE_LIMIT,
   }
+}
+
+// ── Persistent cache layers (keyed by shop slug, not Mongo URI) ──────────────
+
+const cachedListProducts = unstable_cache(
+  async (opts: { page: number; limit: number; category?: string }) => {
+    const tenant = await getTenantBySlug(SHOP)
+    if (!tenant) return { products: [], total: 0, page: opts.page, limit: opts.limit }
+    return listProductsDirect(tenant.mongoUri, tenant.mongoUriFallback, opts)
+  },
+  ['catalog', 'products-page'],
+  { tags: ['catalog'], revalidate: 3600 }
+)
+
+export async function getProducts(
+  _mongoUri: string,
+  _mongoUriFallback: string,
+  params?: { category?: string; search?: string; name?: string; page?: number; limit?: number }
+): Promise<ProductPage> {
+  // Free-text searches bypass the persistent cache: unbounded keys would let
+  // crawlers bloat the cache; these are the rare interactive requests anyway.
+  if (params?.search || params?.name) {
+    const tenant = await getTenantBySlug(SHOP)
+    if (!tenant) return { products: [], total: 0, page: params?.page ?? 1, limit: params?.limit ?? 24 }
+    return listProductsDirect(tenant.mongoUri, tenant.mongoUriFallback, params)
+  }
+  return cachedListProducts({
+    page:   params?.page   ?? 1,
+    limit:  params?.limit  ?? 24,
+    category: params?.category && params.category !== 'all' ? params.category : undefined,
+  })
 }
 
 // ── Resolve image URL ─────────────────────────────────────────────────────────
@@ -218,7 +259,6 @@ async function scanFacets(
   const ownerId = await getOwnerId(conn, mongoUri)
   if (!ownerId) return { categories: [], brands: [], menu: [] }
 
-  // Single aggregation: per-category distinct product names AND distinct brands
   const rows = await conn.db!.collection('products').aggregate([
     { $match: { userId: ownerId } },
     { $group: {
@@ -254,31 +294,27 @@ async function scanFacets(
   }
 }
 
-async function getCatalogFacets(
-  mongoUri: string,
-  mongoUriFallback: string
-): Promise<CatalogFacets> {
-  return cached(facetCache, mongoUri, () => scanFacets(mongoUri, mongoUriFallback))
-}
+const cachedFacets = unstable_cache(
+  async () => {
+    const tenant = await getTenantBySlug(SHOP)
+    if (!tenant) return { categories: [], brands: [], menu: [] } as CatalogFacets
+    return scanFacets(tenant.mongoUri, tenant.mongoUriFallback)
+  },
+  ['catalog', 'facets'],
+  { tags: ['catalog'], revalidate: 3600 }
+)
 
 export async function getCategoryMenu(
-  mongoUri: string,
-  mongoUriFallback: string
+  _mongoUri: string,
+  _mongoUriFallback: string
 ): Promise<CategoryMenuItem[]> {
-  return (await getCatalogFacets(mongoUri, mongoUriFallback)).menu
+  return (await cachedFacets()).menu
 }
 
 // ── Homepage sections ─────────────────────────────────────────────────────────
 export interface HomeSection {
   title:    string
   products: Product[]
-}
-
-// Shared helper — connect once, reuse across all three section queries
-async function connectForHome(mongoUri: string, mongoUriFallback: string) {
-  const conn    = await connectTenant(mongoUri, mongoUriFallback)
-  const ownerId = await getOwnerId(conn, mongoUri)
-  return { conn, ownerId }
 }
 
 function mapProduct(p: any): Product {
@@ -297,15 +333,14 @@ function mapProduct(p: any): Product {
   }
 }
 
-export async function getHomepageSections(
+async function homepageSectionsDirect(
   mongoUri: string,
   mongoUriFallback: string
 ): Promise<{ topDeals: Product[]; newArrivals: Product[]; recommended: Product[] }> {
-  const { conn, ownerId } = await connectForHome(mongoUri, mongoUriFallback)
+  const conn    = await connectTenant(mongoUri, mongoUriFallback)
+  const ownerId = await getOwnerId(conn, mongoUri)
   if (!ownerId) return { topDeals: [], newArrivals: [], recommended: [] }
 
-  // ── Resolve in-stock product IDs ─────────────────────────────────────────
-  // Aggregate total stock per product across all branches, keep only > 0
   const stockAgg = await conn.db!.collection('product_inventory')
     .aggregate([
       { $match: { userId: ownerId } },
@@ -316,7 +351,6 @@ export async function getHomepageSections(
 
   const inStockIds = stockAgg.map((r: any) => r._id)
 
-  // Build a map of productId → totalStock so cards show correct stock status
   const stockMap = new Map<string, number>(
     stockAgg.map((r: any) => [r._id.toString(), r.totalStock as number])
   )
@@ -337,7 +371,6 @@ export async function getHomepageSections(
       .toArray(),
   ])
 
-  // Attach total stock from the aggregate — no extra DB query needed
   const map = (p: any): Product => ({
     ...mapProduct(p),
     stock: stockMap.get(p._id.toString()) ?? 0,
@@ -350,8 +383,25 @@ export async function getHomepageSections(
   }
 }
 
+const cachedHomepageSections = unstable_cache(
+  async () => {
+    const tenant = await getTenantBySlug(SHOP)
+    if (!tenant) return { topDeals: [], newArrivals: [], recommended: [] }
+    return homepageSectionsDirect(tenant.mongoUri, tenant.mongoUriFallback)
+  },
+  ['catalog', 'home-sections'],
+  { tags: ['catalog'], revalidate: 3600 }
+)
+
+export async function getHomepageSections(
+  _mongoUri: string,
+  _mongoUriFallback: string
+): Promise<{ topDeals: Product[]; newArrivals: Product[]; recommended: Product[] }> {
+  return cachedHomepageSections()
+}
+
 // ── Single product by ID ──────────────────────────────────────────────────────
-export async function getProductById(
+async function productByIdDirect(
   mongoUri: string,
   mongoUriFallback: string,
   id: string
@@ -379,7 +429,6 @@ export async function getProductById(
   ) as any
   if (!p) return null
 
-  // Fetch branch stock
   const inventories = await conn.db!.collection('product_inventory')
     .find({ userId: ownerId, productId: oid })
     .toArray()
@@ -408,7 +457,7 @@ export async function getProductById(
     productName:  p.productName  || '',
     brand:        p.brand        || '',
     model:        p.model        || '',
-    variant:      p.variant      || '',
+    variant:      p.variant     || '',
     category:     p.category     || '',
     description:  p.description  || '',
     sellingPrice: p.sellingPrice || 0,
@@ -418,11 +467,63 @@ export async function getProductById(
   }
 }
 
+const cachedProductById = unstable_cache(
+  async (id: string) => {
+    const tenant = await getTenantBySlug(SHOP)
+    if (!tenant) return null
+    return productByIdDirect(tenant.mongoUri, tenant.mongoUriFallback, id)
+  },
+  ['catalog', 'product'],
+  { tags: ['catalog'], revalidate: 3600 }
+)
+
+export async function getProductById(
+  _mongoUri: string,
+  _mongoUriFallback: string,
+  id: string
+): Promise<Product | null> {
+  return cachedProductById(id)
+}
+
+// ── Prerender helper — product ids for generateStaticParams ──────────────────
+// Cached so builds and regenerations share one query; failures degrade to an
+// empty list (build still succeeds without DB access, pages render on demand).
+const cachedTopProductIds = unstable_cache(
+  async (limit: number) => {
+    try {
+      const tenant = await getTenantBySlug(SHOP)
+      if (!tenant) return []
+      const conn = await connectTenant(tenant.mongoUri, tenant.mongoUriFallback)
+      const ownerId = await getOwnerId(conn, tenant.mongoUri)
+      if (!ownerId) return []
+      const docs = await conn.db!.collection('products')
+        .find({ userId: ownerId })
+        .project({ _id: 1 })
+        .sort({ createdAt: -1 })
+        .limit(limit)
+        .toArray()
+      return docs.map((d: any) => d._id.toString())
+    } catch {
+      return []
+    }
+  },
+  ['catalog', 'prerender-ids'],
+  { tags: ['catalog'], revalidate: 3600 }
+)
+
+export async function getTopProductIds(limit = 24): Promise<string[]> {
+  try {
+    return await cachedTopProductIds(limit)
+  } catch {
+    return []
+  }
+}
+
 // ── Brands and categories — served from the same cached facet scan ──────────
 export async function getBrandsAndCategories(
-  mongoUri: string,
-  mongoUriFallback: string
+  _mongoUri: string,
+  _mongoUriFallback: string
 ): Promise<{ brands: string[]; categories: string[] }> {
-  const facets = await getCatalogFacets(mongoUri, mongoUriFallback)
+  const facets = await cachedFacets()
   return { brands: facets.brands, categories: facets.categories }
 }

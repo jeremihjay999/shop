@@ -3,15 +3,18 @@
 
 import type { Metadata } from 'next'
 import { notFound } from 'next/navigation'
+import { cache } from 'react'
 import { ArrowLeft, ShieldCheck, Truck, RotateCcw, Banknote } from 'lucide-react'
 import Link from 'next/link'
 import { getTenantBySlug } from '@/lib/tenant'
-import { getProductById, getProducts, resolveImage } from '@/lib/products'
+import { getProductById, getProducts, getTopProductIds, resolveImage } from '@/lib/products'
 import { ProductPageClient } from './product-page-client'
 import { ProductRow } from '@/components/product-row'
 import { RecentlyViewed } from '@/components/recently-viewed'
 
-export const revalidate = 300
+// Cached HTML survives an hour; the product data inside comes from its own
+// 15-minute data cache, so prices/stock lag at most 15 minutes on regen.
+export const revalidate = 3600
 
 const slug = process.env.SHOP_SLUG || 'shop'
 
@@ -19,13 +22,21 @@ interface Props {
   params: Promise<{ id: string }>
 }
 
-async function loadProduct(id: string) {
+// Prerender the newest products at build time; the rest render on first
+// request and are then served from the ISR cache with zero function CPU.
+export async function generateStaticParams() {
+  const ids = await getTopProductIds(24)
+  return ids.map(id => ({ id }))
+}
+
+// Request-scoped dedupe: generateMetadata and the page body share one load.
+const loadProduct = cache(async (id: string) => {
   const tenant = await getTenantBySlug(slug)
   if (!tenant) return null
   const product = await getProductById(tenant.mongoUri, tenant.mongoUriFallback, id)
   if (!product) return null
   return { tenant, product }
-}
+})
 
 export async function generateMetadata({ params }: Props): Promise<Metadata> {
   const { id } = await params

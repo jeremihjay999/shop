@@ -99,6 +99,28 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'Order must contain at least one item' }, { status: 400 })
     }
 
+    // ── Cheap abuse caps — reject oversized payloads before any DB work ────
+    // Keeps bot fuzzing of this endpoint from burning function CPU or
+    // Mongo round trips.
+    if (items.length > 100) {
+      return NextResponse.json({ error: 'Too many items' }, { status: 400 })
+    }
+    if (
+      customer.name.length  > 200 ||
+      customer.phone.length > 40  ||
+      (customer.notes && customer.notes.length > 1000)
+    ) {
+      return NextResponse.json({ error: 'Payload too large' }, { status: 400 })
+    }
+    for (const i of items) {
+      if (
+        String(i?.productName || '').length > 300 ||
+        String(i?.imageUrl   || '').length > 2000
+      ) {
+        return NextResponse.json({ error: 'Payload too large' }, { status: 400 })
+      }
+    }
+
     // Resolve tenant
     const tenant = await getTenantBySlug(slug)
     if (!tenant) {

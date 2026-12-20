@@ -16,7 +16,7 @@ import { FaqsSection }         from '@/components/faqs-section'
 import { ContactSection }      from '@/components/contact-section'
 import { TopBrandsSection }    from '@/components/top-brands-section'
 
-export const revalidate = 300
+export const revalidate = 3600
 
 const slug = process.env.SHOP_SLUG || 'shop'
 
