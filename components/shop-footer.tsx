@@ -131,6 +131,16 @@ export function ShopFooter({ shopName, phone, email, address, categories }: Prop
   return (
     <footer className="bg-black text-white pt-14 pb-12 px-6">
 
+      {/* ── Brand strip ───────────────────────────────────────────────────── */}
+      <div className="flex justify-center mb-10">
+        {/* eslint-disable-next-line @next/next/no-img-element */}
+        <img
+          src="/logoblack.jpeg"
+          alt="Allstar Bike Shop"
+          className="h-[56px] sm:h-[72px] w-auto object-contain opacity-90"
+        />
+      </div>
+
       {/* ── Brush tagline ──────────────────────────────────────────────────── */}
       <div className="text-center">
         <h2 className={`${brush.className} text-4xl sm:text-6xl md:text-7xl text-white leading-tight`}>

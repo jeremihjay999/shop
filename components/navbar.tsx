@@ -2,13 +2,12 @@
 
 import { useState, useEffect, useCallback } from 'react'
 import Link from 'next/link'
-import { usePathname, useRouter } from 'next/navigation'
+import { usePathname } from 'next/navigation'
 import {
   User, ShoppingBag, Heart, ChevronDown, ChevronUp,
   Menu, X, MessageCircle,
 } from 'lucide-react'
 import { useCart } from '@/context/cart-context'
-import { resolveImage } from '@/lib/products'
 import { ShopMegaMenu } from '@/components/shop-mega-menu'
 import { SearchBox } from '@/components/search-box'
 import type { CategoryMenuItem } from '@/lib/products'
@@ -25,10 +24,9 @@ function slugify(str: string) {
   return encodeURIComponent(str.trim())
 }
 
-export function ShopNavbar({ shopName, logo, menuData }: Props) {
+export function ShopNavbar({ shopName, menuData }: Props) {
   const { count }  = useCart()
   const pathname   = usePathname()
-  const logoUrl    = resolveImage(logo)
 
   const [mobileOpen,     setMobileOpen]     = useState(false)
   const [shopMenuOpen,   setShopMenuOpen]   = useState(false)
@@ -46,29 +44,16 @@ export function ShopNavbar({ shopName, logo, menuData }: Props) {
     <header className="sticky top-0 z-50 bg-black text-white shadow-lg">
 
       {/* ── Top Row ───────────────────────────────────────────────────────── */}
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4">
+      <div className="max-w-7xl mx-auto px-4 sm:px-6 h-20 flex items-center justify-between gap-4">
 
         {/* Brand */}
-        <Link href="/" className="flex items-center gap-2.5 group min-w-0 flex-1 md:flex-none md:shrink-0">
-          {logoUrl && (
-            // eslint-disable-next-line @next/next/no-img-element
-            <img
-              src={logoUrl}
-              alt={shopName}
-              className="h-9 w-9 rounded-full object-cover border border-white/20 shrink-0"
-            />
-          )}
-          <div className="relative min-w-0">
-            <span
-              className="block text-lg sm:text-2xl font-black italic tracking-tight uppercase leading-none text-white group-hover:text-gray-200 transition-colors truncate"
-              style={{ letterSpacing: '-0.02em' }}
-            >
-              {shopName}
-            </span>
-            <span className="hidden sm:flex absolute -top-1 -right-3 text-[8px] font-bold bg-white text-black rounded-full w-3.5 h-3.5 items-center justify-center leading-none">
-              TM
-            </span>
-          </div>
+        <Link href="/" className="flex items-center shrink-0 group">
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img
+            src="/logoblack.jpeg"
+            alt="Allstar Bike Shop"
+            className="h-[52px] sm:h-[64px] w-auto object-contain max-w-[200px] sm:max-w-[300px] group-hover:opacity-90 transition-opacity"
+          />
         </Link>
 
         {/* Search — desktop */}
