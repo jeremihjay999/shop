@@ -6,7 +6,7 @@ import {
   getCategoryMenu,
   getHomepageSections,
   getBrandsAndCategories,
-  type Product,
+  type ProductGroup,
 } from '@/lib/products'
 import { CatalogueClient }     from '@/components/catalogue-client'
 import { Hero }                from '@/components/hero'
@@ -24,7 +24,6 @@ export default async function HomePage() {
   const tenant = await getTenantBySlug(slug)
   if (!tenant) notFound()
 
-  // All queries in parallel — total wait = slowest one, not the sum
   const [pageResult, menuData, sectionsResult, brandsResult] = await Promise.allSettled([
     getProducts(tenant.mongoUri, tenant.mongoUriFallback, { page: 1, limit: 24 }),
     getCategoryMenu(tenant.mongoUri, tenant.mongoUriFallback),
@@ -32,13 +31,9 @@ export default async function HomePage() {
     getBrandsAndCategories(tenant.mongoUri, tenant.mongoUriFallback),
   ])
 
-  const error           = pageResult.status === 'rejected'
-  const initialProducts = pageResult.status === 'fulfilled' ? pageResult.value.products : [] as Product[]
-  const initialTotal    = pageResult.status === 'fulfilled' ? pageResult.value.total    : 0
-
-  const categories = menuData.status === 'fulfilled'
-    ? menuData.value.map(m => m.category)
-    : []
+  const error         = pageResult.status === 'rejected'
+  const initialGroups = pageResult.status === 'fulfilled' ? pageResult.value.groups : [] as ProductGroup[]
+  const initialTotal  = pageResult.status === 'fulfilled' ? pageResult.value.total  : 0
 
   const sections = sectionsResult.status === 'fulfilled'
     ? sectionsResult.value
@@ -48,18 +43,9 @@ export default async function HomePage() {
     ? brandsResult.value.brands
     : []
 
-  // All distinct categories from DB (for collections section)
   const allCategories = brandsResult.status === 'fulfilled'
     ? brandsResult.value.categories
-    : categories
-
-  const branchMap = new Map<string, string>()
-  for (const p of initialProducts) {
-    for (const b of p.branches) {
-      if (b.branchId) branchMap.set(b.branchId, b.branchName)
-    }
-  }
-  const branches = Array.from(branchMap.entries()).map(([id, name]) => ({ id, name }))
+    : []
 
   if (pageResult.status === 'rejected') {
     console.error('[home] getProducts failed:', (pageResult as any).reason)
@@ -67,32 +53,15 @@ export default async function HomePage() {
 
   return (
     <>
-      {/* ── Hero ──────────────────────────────────────────────────────────── */}
       <Hero />
 
-      {/* ── Homepage product rows ─────────────────────────────────────────── */}
-      <ProductRow
-        title="Top Deals"
-        products={sections.topDeals}
-        viewAllHref="/products"
-      />
-      <ProductRow
-        title="New Arrivals"
-        products={sections.newArrivals}
-        viewAllHref="/products"
-      />
-      <ProductRow
-        title="Recommended"
-        products={sections.recommended}
-        viewAllHref="/products"
-      />
+      <ProductRow title="Top Deals"   groups={sections.topDeals}    viewAllHref="/products" />
+      <ProductRow title="New Arrivals" groups={sections.newArrivals} viewAllHref="/products" />
+      <ProductRow title="Recommended" groups={sections.recommended}  viewAllHref="/products" />
 
-      {/* ── Full catalogue ────────────────────────────────────────────────── */}
       <div id="catalogue" className="max-w-7xl mx-auto px-4 py-10">
         <div className="flex items-center justify-between mb-6">
-          <h2 className="text-sm font-black uppercase tracking-widest text-gray-900">
-            All Products
-          </h2>
+          <h2 className="text-sm font-black uppercase tracking-widest text-gray-900">All Products</h2>
           <a href="/products" className="text-xs font-semibold uppercase tracking-widest text-gray-500 hover:text-black transition-colors">
             Browse All →
           </a>
@@ -105,30 +74,14 @@ export default async function HomePage() {
           </div>
         ) : (
           <Suspense>
-            <CatalogueClient
-              initialProducts={initialProducts}
-              initialTotal={initialTotal}
-            />
+            <CatalogueClient initialGroups={initialGroups} initialTotal={initialTotal} />
           </Suspense>
         )}
       </div>
 
-      {/* ── Collections ───────────────────────────────────────────────────── */}
-      <CollectionsSection
-        categories={allCategories}
-        brands={brands}
-      />
-
-      {/* ── FAQs ──────────────────────────────────────────────────────────── */}
+      <CollectionsSection categories={allCategories} brands={brands} />
       <FaqsSection shopName={tenant.shopName} />
-
-      {/* ── Contact ───────────────────────────────────────────────────────── */}
-      <ContactSection
-        shopName={tenant.shopName}
-        phone={tenant.phone}
-      />
-
-      {/* ── Top Brands ────────────────────────────────────────────────────── */}
+      <ContactSection shopName={tenant.shopName} phone={tenant.phone} />
       <TopBrandsSection brands={brands} />
     </>
   )

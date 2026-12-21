@@ -10,7 +10,9 @@ export interface BranchStock {
   stock:      number
 }
 
-// ── Product ───────────────────────────────────────────────────────────────────
+// ── Flat product (single POS document) ───────────────────────────────────────
+// The atomic unit for cart / order submission — the POS always needs the exact
+// _id of the specific variant that was purchased.
 export interface Product {
   _id:          string
   productName:  string
@@ -22,40 +24,83 @@ export interface Product {
   sellingPrice: number
   stock:        number
   images:       string[]
-  branches:     { branchId: string; branchName: string; stock: number }[]
+  branches:     BranchStock[]
 }
 
-export interface ProductPage {
-  products: Product[]
-  total:    number
-  page:     number
-  limit:    number
+// ── Variant (one member of a group) ──────────────────────────────────────────
+export interface ProductVariant {
+  _id:          string   // real POS ObjectId — always preserved for cart/orders
+  variant:      string
+  sellingPrice: number
+  stock:        number
+  images:       string[]
+  branches:     BranchStock[]
 }
 
-// ── Caching strategy ──────────────────────────────────────────────────────────
-// Every read below is served through unstable_cache (the Next data cache, which
-// persists across requests and deployments on Vercel), keyed by the shop slug —
-// never by the Mongo URI, so credentials stay out of cache keys and entries.
-// Tags allow a future POS webhook to flush selectively with revalidateTag().
-//
-// Layer TTLs:
-//   facets / category menu   1 hour   (only used for navigation surfaces)
-//   tenant-resolved catalog  5 min    (product lists)
-//   homepage sections        15 min
-//   single product           15 min
-//
-// Search requests (arbitrary user strings) bypass the persistent cache so
-// crawlers cannot flood it with unbounded cache keys; they hit Mongo directly
-// with escaped, length-capped regexes.
+// ── Product group ─────────────────────────────────────────────────────────────
+// What listing and product detail pages work with.
+// brand + model are the natural group key — they come straight from the DB.
+// A singleton (no model, or genuinely unique) has variants.length === 1.
+export interface ProductGroup {
+  productName:  string
+  brand:        string
+  model:        string
+  category:     string
+  priceMin:     number
+  priceMax:     number
+  primaryImage: string
+  variants:     ProductVariant[]  // ≥ 1, in-stock first then price asc
+}
 
+// ── URL helper ────────────────────────────────────────────────────────────────
+// Build the product page path from brand + model.
+// Both segments are encodeURIComponent-encoded so special chars (spaces,
+// slashes, hyphens in model names like FC-TY501) survive the round-trip.
+// Products with no brand fall back to their first variant's _id so they
+// still get a reachable URL.
+export function productUrl(
+  brand: string,
+  model: string,
+  fallbackId = ''
+): string {
+  if (!brand.trim()) return `/product/_/${encodeURIComponent(fallbackId)}`
+  const b = encodeURIComponent(brand.trim())
+  const m = encodeURIComponent(model.trim() || '_')
+  return `/product/${b}/${m}`
+}
+
+// ── Paged groups ──────────────────────────────────────────────────────────────
+export interface ProductGroupPage {
+  groups: ProductGroup[]
+  total:  number
+  page:   number
+  limit:  number
+}
+
+// ── Search index item (one per group) ────────────────────────────────────────
+export interface SearchIndexItem {
+  brand:        string
+  model:        string
+  productName:  string
+  variants:     string   // all variant labels joined for scoring
+  category:     string
+  priceMin:     number
+  priceMax:     number
+  image:        string | null
+}
+
+// ── Caching ───────────────────────────────────────────────────────────────────
 const SHOP = process.env.SHOP_SLUG || 'shop'
 
-// In-process memo for the hot per-request owner-id lookup
 type CacheEntry = { p: Promise<any>; expires: number }
 const OWNER_TTL_MS = 600_000
-const ownerCache = new Map<string, CacheEntry>()
+const ownerCache   = new Map<string, CacheEntry>()
 
-function cached<T>(map: Map<string, CacheEntry>, key: string, fn: () => Promise<T>): Promise<T> {
+function memoCached<T>(
+  map: Map<string, CacheEntry>,
+  key: string,
+  fn: () => Promise<T>
+): Promise<T> {
   const hit = map.get(key)
   if (hit && hit.expires > Date.now()) return hit.p as Promise<T>
   const p = fn().catch(err => { map.delete(key); throw err })
@@ -63,17 +108,15 @@ function cached<T>(map: Map<string, CacheEntry>, key: string, fn: () => Promise<
   return p as Promise<T>
 }
 
-/** Escape user input before it lands inside a Mongo $regex. */
 function escapeRegex(input: string): string {
-  return input.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').slice(0, 80)
+  return input.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').slice(0, 120)
 }
 
-/** Owner-id lookup memoised per tenant URI — avoids a users.findOne per call. */
 async function getOwnerId(
   conn: mongoose.Connection,
   cacheKey: string
 ): Promise<mongoose.Types.ObjectId | null> {
-  return cached(ownerCache, cacheKey, async () => {
+  return memoCached(ownerCache, cacheKey, async () => {
     const owner = await conn.db!.collection('users').findOne(
       { role: 'admin' },
       { projection: { _id: 1 } }
@@ -82,7 +125,6 @@ async function getOwnerId(
   })
 }
 
-/** Connects to the tenant DB (primary first, then fallback). */
 async function connectTenant(
   mongoUri: string,
   mongoUriFallback: string
@@ -94,38 +136,158 @@ async function connectTenant(
   }
 }
 
-// ── Direct (uncached) implementations ─────────────────────────────────────────
+// ── Image resolution ──────────────────────────────────────────────────────────
+const MEDIA_BASE = 'https://fecy.co.ke/imgapi'
+export function resolveImage(path: string | undefined): string | null {
+  if (!path) return null
+  if (path.startsWith('http')) return path
+  return `${MEDIA_BASE}/${path}`
+}
 
-async function listProductsDirect(
+// ── Inventory loader — one $in query for all product IDs ─────────────────────
+async function loadInventoryMap(
+  conn: mongoose.Connection,
+  ownerId: mongoose.Types.ObjectId,
+  productIds: mongoose.Types.ObjectId[]
+): Promise<Map<string, BranchStock[]>> {
+  if (!productIds.length) return new Map()
+
+  const inventories = await conn.db!.collection('product_inventory')
+    .find({ userId: ownerId, productId: { $in: productIds } })
+    .toArray()
+
+  const branchIds = [...new Set(
+    inventories.map((i: any) => i.branchId?.toString()).filter(Boolean)
+  )]
+
+  const branchDocs = branchIds.length
+    ? await conn.db!.collection('branches')
+        .find({ _id: { $in: branchIds.map(id => new mongoose.Types.ObjectId(id)) } })
+        .project({ _id: 1, name: 1 })
+        .toArray()
+    : []
+
+  const branchMap = new Map(branchDocs.map((b: any) => [b._id.toString(), b.name as string]))
+
+  const result = new Map<string, BranchStock[]>()
+  for (const inv of inventories) {
+    const pid = inv.productId?.toString()
+    if (!pid) continue
+    if (!result.has(pid)) result.set(pid, [])
+    result.get(pid)!.push({
+      branchId:   inv.branchId?.toString(),
+      branchName: branchMap.get(inv.branchId?.toString()) || 'Main',
+      stock:      inv.stock ?? 0,
+    })
+  }
+  return result
+}
+
+// ── Map raw doc → ProductVariant ──────────────────────────────────────────────
+function mapVariant(p: any, branches: BranchStock[] = []): ProductVariant {
+  const totalStock = branches.length
+    ? branches.reduce((s, b) => s + b.stock, 0)
+    : (p.stock || 0)
+  return {
+    _id:          p._id.toString(),
+    variant:      p.variant      || '',
+    sellingPrice: p.sellingPrice || 0,
+    stock:        totalStock,
+    images:       Array.isArray(p.images) ? p.images : [],
+    branches,
+  }
+}
+
+// ── Map raw doc → Product (flat, for cart) ────────────────────────────────────
+function mapProduct(p: any, branches: BranchStock[] = []): Product {
+  return {
+    _id:          p._id.toString(),
+    productName:  p.productName  || '',
+    brand:        p.brand        || '',
+    model:        p.model        || '',
+    variant:      p.variant      || '',
+    category:     p.category     || '',
+    description:  p.description  || '',
+    sellingPrice: p.sellingPrice || 0,
+    stock:        p.stock        || 0,
+    images:       Array.isArray(p.images) ? p.images : [],
+    branches,
+  }
+}
+
+// ── Build one ProductGroup from a bucket of same-brand+model docs ─────────────
+function buildGroup(
+  docs: any[],
+  stockMap: Map<string, BranchStock[]>
+): ProductGroup {
+  // In-stock first, then price ascending
+  const sorted = [...docs].sort((a, b) => {
+    const aStock = (stockMap.get(a._id.toString()) ?? []).reduce((s, b) => s + b.stock, 0) || (a.stock || 0)
+    const bStock = (stockMap.get(b._id.toString()) ?? []).reduce((s, b) => s + b.stock, 0) || (b.stock || 0)
+    if (aStock > 0 && bStock === 0) return -1
+    if (aStock === 0 && bStock > 0) return  1
+    return (a.sellingPrice || 0) - (b.sellingPrice || 0)
+  })
+
+  const rep      = sorted[0]
+  const variants = sorted.map(d => mapVariant(d, stockMap.get(d._id.toString()) ?? []))
+  const prices   = variants.map(v => v.sellingPrice)
+
+  const primaryImage = (() => {
+    for (const v of variants) {
+      const img = v.images.find(i => i && !i.startsWith('data:'))
+      if (img) return img
+    }
+    return variants[0]?.images[0] ?? ''
+  })()
+
+  return {
+    productName:  rep.productName || '',
+    brand:        rep.brand       || '',
+    model:        rep.model       || '',
+    category:     rep.category    || '',
+    priceMin:     Math.min(...prices),
+    priceMax:     Math.max(...prices),
+    primaryImage,
+    variants,
+  }
+}
+
+// ── Collapse flat docs into ProductGroup[] ────────────────────────────────────
+// Groups by brand (case-insensitive) + model (case-insensitive).
+// Docs with no brand are kept as individual singletons keyed by _id.
+function groupDocs(
+  docs: any[],
+  stockMap: Map<string, BranchStock[]>
+): ProductGroup[] {
+  const buckets = new Map<string, any[]>()
+  for (const doc of docs) {
+    const brand = (doc.brand || '').trim()
+    const model = (doc.model || '').trim()
+    const key   = brand
+      ? `${brand.toLowerCase()}|||${model.toLowerCase()}`
+      : `__solo__${doc._id}`
+    if (!buckets.has(key)) buckets.set(key, [])
+    buckets.get(key)!.push(doc)
+  }
+  return Array.from(buckets.values()).map(ds => buildGroup(ds, stockMap))
+}
+
+// ── Listing ───────────────────────────────────────────────────────────────────
+async function listGroupsDirect(
   mongoUri: string,
   mongoUriFallback: string,
   params?: { category?: string; search?: string; name?: string; page?: number; limit?: number }
-): Promise<ProductPage> {
+): Promise<ProductGroupPage> {
   const PAGE_LIMIT = params?.limit ?? 24
   const skip       = ((params?.page ?? 1) - 1) * PAGE_LIMIT
-  let conn: mongoose.Connection
-  try {
-    conn = await connectTenantDB(mongoUri)
-  } catch (err: any) {
-    if (mongoUriFallback) {
-      console.warn('[products] Primary URI failed, trying fallback...')
-      conn = await connectTenantDB(mongoUriFallback)
-    } else {
-      throw err
-    }
-  }
 
+  const conn = await connectTenant(mongoUri, mongoUriFallback)
   const ownerId = await getOwnerId(conn, mongoUri)
-  if (!ownerId) {
-    console.error('[products] No admin user found in tenant DB')
-    return { products: [], total: 0, page: params?.page ?? 1, limit: PAGE_LIMIT }
-  }
+  if (!ownerId) return { groups: [], total: 0, page: params?.page ?? 1, limit: PAGE_LIMIT }
 
   const query: any = { userId: ownerId }
-
-  if (params?.category && params.category !== 'all') {
-    query.category = params.category
-  }
+  if (params?.category && params.category !== 'all') query.category = params.category
   if (params?.name) {
     query.productName = { $regex: `^${escapeRegex(params.name)}$`, $options: 'i' }
   }
@@ -149,66 +311,21 @@ async function listProductsDirect(
     conn.db!.collection('products').countDocuments(query),
   ])
 
-  if (raw.length === 0) return { products: [], total, page: params?.page ?? 1, limit: PAGE_LIMIT }
+  if (!raw.length) return { groups: [], total, page: params?.page ?? 1, limit: PAGE_LIMIT }
 
-  const inventories = await conn.db!.collection('product_inventory')
-    .find({ userId: ownerId, productId: { $in: raw.map((p: any) => p._id) } })
-    .toArray()
+  const stockMap = await loadInventoryMap(conn, ownerId, raw.map((p: any) => p._id))
+  const groups   = groupDocs(raw, stockMap)
 
-  const branchIds = [...new Set(
-    inventories.map((i: any) => i.branchId?.toString()).filter(Boolean)
-  )]
-
-  const branchDocs = branchIds.length
-    ? await conn.db!.collection('branches')
-        .find({ _id: { $in: branchIds.map(id => new mongoose.Types.ObjectId(id)) } })
-        .project({ _id: 1, name: 1 })
-        .toArray()
-    : []
-
-  const branchMap = new Map(branchDocs.map((b: any) => [b._id.toString(), b.name as string]))
-
-  const stockMap = new Map<string, { branchId: string; branchName: string; stock: number }[]>()
-  for (const inv of inventories) {
-    const pid = inv.productId?.toString()
-    if (!pid) continue
-    if (!stockMap.has(pid)) stockMap.set(pid, [])
-    stockMap.get(pid)!.push({
-      branchId:   inv.branchId?.toString(),
-      branchName: branchMap.get(inv.branchId?.toString()) || 'Main',
-      stock:      inv.stock ?? 0,
-    })
-  }
-
-  return {
-    products: raw.map((p: any) => ({
-      _id:          p._id.toString(),
-      productName:  p.productName  || '',
-      brand:        p.brand        || '',
-      model:        p.model        || '',
-      variant:      p.variant      || '',
-      category:     p.category     || '',
-      description:  p.description  || '',
-      sellingPrice: p.sellingPrice || 0,
-      stock:        p.stock        || 0,
-      images:       Array.isArray(p.images) ? p.images : [],
-      branches:     stockMap.get(p._id.toString()) ?? [],
-    })),
-    total,
-    page:  params?.page  ?? 1,
-    limit: PAGE_LIMIT,
-  }
+  return { groups, total, page: params?.page ?? 1, limit: PAGE_LIMIT }
 }
 
-// ── Persistent cache layers (keyed by shop slug, not Mongo URI) ──────────────
-
-const cachedListProducts = unstable_cache(
+const cachedListGroups = unstable_cache(
   async (opts: { page: number; limit: number; category?: string }) => {
     const tenant = await getTenantBySlug(SHOP)
-    if (!tenant) return { products: [], total: 0, page: opts.page, limit: opts.limit }
-    return listProductsDirect(tenant.mongoUri, tenant.mongoUriFallback, opts)
+    if (!tenant) return { groups: [], total: 0, page: opts.page, limit: opts.limit }
+    return listGroupsDirect(tenant.mongoUri, tenant.mongoUriFallback, opts)
   },
-  ['catalog', 'products-page'],
+  ['catalog', 'groups-page'],
   { tags: ['catalog'], revalidate: 3600 }
 )
 
@@ -216,30 +333,20 @@ export async function getProducts(
   _mongoUri: string,
   _mongoUriFallback: string,
   params?: { category?: string; search?: string; name?: string; page?: number; limit?: number }
-): Promise<ProductPage> {
-  // Free-text searches bypass the persistent cache: unbounded keys would let
-  // crawlers bloat the cache; these are the rare interactive requests anyway.
+): Promise<ProductGroupPage> {
   if (params?.search || params?.name) {
     const tenant = await getTenantBySlug(SHOP)
-    if (!tenant) return { products: [], total: 0, page: params?.page ?? 1, limit: params?.limit ?? 24 }
-    return listProductsDirect(tenant.mongoUri, tenant.mongoUriFallback, params)
+    if (!tenant) return { groups: [], total: 0, page: params?.page ?? 1, limit: params?.limit ?? 24 }
+    return listGroupsDirect(tenant.mongoUri, tenant.mongoUriFallback, params)
   }
-  return cachedListProducts({
-    page:   params?.page   ?? 1,
-    limit:  params?.limit  ?? 24,
+  return cachedListGroups({
+    page:     params?.page  ?? 1,
+    limit:    params?.limit ?? 24,
     category: params?.category && params.category !== 'all' ? params.category : undefined,
   })
 }
 
-// ── Resolve image URL ─────────────────────────────────────────────────────────
-const MEDIA_BASE = 'https://fecy.co.ke/imgapi'
-export function resolveImage(path: string | undefined): string | null {
-  if (!path) return null
-  if (path.startsWith('http')) return path
-  return `${MEDIA_BASE}/${path}`
-}
-
-// ── Category menu data ────────────────────────────────────────────────────────
+// ── Facets ────────────────────────────────────────────────────────────────────
 export interface CategoryMenuItem {
   category:     string
   productNames: string[]
@@ -261,32 +368,21 @@ async function scanFacets(
 
   const rows = await conn.db!.collection('products').aggregate([
     { $match: { userId: ownerId } },
-    { $group: {
-        _id:          '$category',
-        productNames: { $addToSet: '$productName' },
-        brands:       { $addToSet: '$brand' },
-    }},
+    { $group: { _id: '$category', productNames: { $addToSet: '$productName' }, brands: { $addToSet: '$brand' } } },
     { $sort: { _id: 1 } },
   ]).toArray()
 
   const brandSet = new Set<string>()
   const menu: CategoryMenuItem[] = []
-
   for (const r of rows as any[]) {
-    const category = r._id as string | null
-    const names    = Array.isArray(r.productNames)
+    const category  = r._id as string | null
+    const names     = Array.isArray(r.productNames)
       ? (r.productNames as string[]).filter(Boolean).sort((a, b) => a.localeCompare(b))
       : []
-    const catBrands = Array.isArray(r.brands)
-      ? (r.brands as string[]).filter(Boolean)
-      : []
+    const catBrands = Array.isArray(r.brands) ? (r.brands as string[]).filter(Boolean) : []
     for (const b of catBrands) brandSet.add(b)
-
-    if (category && names.length > 0) {
-      menu.push({ category, productNames: names })
-    }
+    if (category && names.length > 0) menu.push({ category, productNames: names })
   }
-
   return {
     categories: menu.map(m => m.category),
     brands:     Array.from(brandSet).sort((a, b) => a.localeCompare(b)),
@@ -311,32 +407,19 @@ export async function getCategoryMenu(
   return (await cachedFacets()).menu
 }
 
+export async function getBrandsAndCategories(
+  _mongoUri: string,
+  _mongoUriFallback: string
+): Promise<{ brands: string[]; categories: string[] }> {
+  const facets = await cachedFacets()
+  return { brands: facets.brands, categories: facets.categories }
+}
+
 // ── Homepage sections ─────────────────────────────────────────────────────────
-export interface HomeSection {
-  title:    string
-  products: Product[]
-}
-
-function mapProduct(p: any): Product {
-  return {
-    _id:          p._id.toString(),
-    productName:  p.productName  || '',
-    brand:        p.brand        || '',
-    model:        p.model        || '',
-    variant:      p.variant      || '',
-    category:     p.category     || '',
-    description:  p.description  || '',
-    sellingPrice: p.sellingPrice || 0,
-    stock:        p.stock        || 0,
-    images:       Array.isArray(p.images) ? p.images : [],
-    branches:     [],   // not needed for display rows
-  }
-}
-
 async function homepageSectionsDirect(
   mongoUri: string,
   mongoUriFallback: string
-): Promise<{ topDeals: Product[]; newArrivals: Product[]; recommended: Product[] }> {
+): Promise<{ topDeals: ProductGroup[]; newArrivals: ProductGroup[]; recommended: ProductGroup[] }> {
   const conn    = await connectTenant(mongoUri, mongoUriFallback)
   const ownerId = await getOwnerId(conn, mongoUri)
   if (!ownerId) return { topDeals: [], newArrivals: [], recommended: [] }
@@ -349,37 +432,32 @@ async function homepageSectionsDirect(
     ])
     .toArray()
 
-  const inStockIds = stockAgg.map((r: any) => r._id)
-
-  const stockMap = new Map<string, number>(
+  const inStockIds  = stockAgg.map((r: any) => r._id)
+  const flatStockMap = new Map<string, number>(
     stockAgg.map((r: any) => [r._id.toString(), r.totalStock as number])
   )
 
   const base = inStockIds.length > 0
     ? { userId: ownerId, _id: { $in: inStockIds } }
-    : { userId: ownerId }   // fallback: no inventory data, show all
-
+    : { userId: ownerId }
   const proj = { buyingPrice: 0, wholeSale: 0 }
 
-  const [topDeals, newArrivals, recommended] = await Promise.all([
-    conn.db!.collection('products')
-      .find(base).project(proj).sort({ sellingPrice: 1 }).limit(13).toArray(),
-    conn.db!.collection('products')
-      .find(base).project(proj).sort({ createdAt: -1 }).limit(13).toArray(),
-    conn.db!.collection('products')
-      .aggregate([{ $match: base }, { $project: proj }, { $sample: { size: 13 } }])
-      .toArray(),
+  const [topDealsRaw, newArrivalsRaw, recommendedRaw] = await Promise.all([
+    conn.db!.collection('products').find(base).project(proj).sort({ sellingPrice: 1 }).limit(26).toArray(),
+    conn.db!.collection('products').find(base).project(proj).sort({ createdAt: -1 }).limit(26).toArray(),
+    conn.db!.collection('products').aggregate([{ $match: base }, { $project: proj }, { $sample: { size: 26 } }]).toArray(),
   ])
 
-  const map = (p: any): Product => ({
-    ...mapProduct(p),
-    stock: stockMap.get(p._id.toString()) ?? 0,
-  })
+  const emptyMap  = new Map<string, BranchStock[]>()
+  const toGroups  = (raw: any[]) => {
+    const withStock = raw.map(p => ({ ...p, stock: flatStockMap.get(p._id.toString()) ?? 0 }))
+    return groupDocs(withStock, emptyMap).slice(0, 13)
+  }
 
   return {
-    topDeals:    topDeals.map(map),
-    newArrivals: newArrivals.map(map),
-    recommended: recommended.map(map),
+    topDeals:    toGroups(topDealsRaw),
+    newArrivals: toGroups(newArrivalsRaw),
+    recommended: toGroups(recommendedRaw),
   }
 }
 
@@ -396,32 +474,100 @@ const cachedHomepageSections = unstable_cache(
 export async function getHomepageSections(
   _mongoUri: string,
   _mongoUriFallback: string
-): Promise<{ topDeals: Product[]; newArrivals: Product[]; recommended: Product[] }> {
+): Promise<{ topDeals: ProductGroup[]; newArrivals: ProductGroup[]; recommended: ProductGroup[] }> {
   return cachedHomepageSections()
 }
 
-// ── Single product by ID ──────────────────────────────────────────────────────
+// ── Single product group by brand + model ─────────────────────────────────────
+// Direct exact-match query — no slug reversal, no scanning.
+// brand and model come straight from the URL segments (decoded by Next.js).
+async function productGroupDirect(
+  mongoUri: string,
+  mongoUriFallback: string,
+  brand: string,
+  model: string
+): Promise<ProductGroup | null> {
+  const conn = await connectTenant(mongoUri, mongoUriFallback)
+  const ownerId = await getOwnerId(conn, mongoUri)
+  if (!ownerId) return null
+
+  const proj = { projection: { buyingPrice: 0, wholeSale: 0 } }
+
+  let docs: any[]
+
+  if (!brand.trim()) {
+    // No-brand singleton — look up by ObjectId (model param carries the _id)
+    if (!model.trim()) return null
+    try {
+      const oid = new mongoose.Types.ObjectId(model.trim())
+      const doc = await conn.db!.collection('products').findOne(
+        { _id: oid, userId: ownerId },
+        proj
+      ) as any
+      if (!doc) return null
+      docs = [doc]
+    } catch {
+      return null
+    }
+  } else if (model.trim()) {
+    // Both brand and model — exact case-insensitive match
+    docs = await conn.db!.collection('products')
+      .find({
+        userId: ownerId,
+        brand:  { $regex: `^${escapeRegex(brand.trim())}$`, $options: 'i' },
+        model:  { $regex: `^${escapeRegex(model.trim())}$`, $options: 'i' },
+      }, proj)
+      .toArray()
+  } else {
+    // Brand only (model is blank or placeholder '_')
+    docs = await conn.db!.collection('products')
+      .find({
+        userId: ownerId,
+        brand:  { $regex: `^${escapeRegex(brand.trim())}$`, $options: 'i' },
+        $or: [{ model: '' }, { model: { $exists: false } }],
+      }, proj)
+      .toArray()
+  }
+
+  if (!docs.length) return null
+
+  const stockMap = await loadInventoryMap(conn, ownerId, docs.map(d => d._id))
+  return buildGroup(docs, stockMap)
+}
+
+// Per-group in-process cache (brand+model keyed) — avoids unstable_cache
+// static key limitation. TTL matches the other catalog caches.
+const groupCache = new Map<string, CacheEntry>()
+const GROUP_TTL_MS = 3_600_000
+
+export async function getProductGroup(
+  _mongoUri: string,
+  _mongoUriFallback: string,
+  brand: string,
+  model: string
+): Promise<ProductGroup | null> {
+  const resolvedBrand = brand === '_' ? '' : brand
+  const resolvedModel = model === '_' ? '' : model
+  const key = `${resolvedBrand.toLowerCase()}|||${resolvedModel.toLowerCase()}`
+  return memoCached(groupCache, key, async () => {
+    const tenant = await getTenantBySlug(SHOP)
+    if (!tenant) return null
+    return productGroupDirect(tenant.mongoUri, tenant.mongoUriFallback, resolvedBrand, resolvedModel)
+  })
+}
+
+// ── Single flat product by ID (for cart context) ──────────────────────────────
 async function productByIdDirect(
   mongoUri: string,
   mongoUriFallback: string,
   id: string
 ): Promise<Product | null> {
-  let conn: mongoose.Connection
-  try {
-    conn = await connectTenantDB(mongoUri)
-  } catch {
-    conn = await connectTenantDB(mongoUriFallback)
-  }
-
+  const conn = await connectTenant(mongoUri, mongoUriFallback)
   const ownerId = await getOwnerId(conn, mongoUri)
   if (!ownerId) return null
 
   let oid: mongoose.Types.ObjectId
-  try {
-    oid = new mongoose.Types.ObjectId(id)
-  } catch {
-    return null  // invalid id format
-  }
+  try { oid = new mongoose.Types.ObjectId(id) } catch { return null }
 
   const p = await conn.db!.collection('products').findOne(
     { _id: oid, userId: ownerId },
@@ -429,42 +575,8 @@ async function productByIdDirect(
   ) as any
   if (!p) return null
 
-  const inventories = await conn.db!.collection('product_inventory')
-    .find({ userId: ownerId, productId: oid })
-    .toArray()
-
-  const branchIds = [...new Set(
-    inventories.map((i: any) => i.branchId?.toString()).filter(Boolean)
-  )]
-
-  const branchDocs = branchIds.length
-    ? await conn.db!.collection('branches')
-        .find({ _id: { $in: branchIds.map(bid => new mongoose.Types.ObjectId(bid)) } })
-        .project({ _id: 1, name: 1 })
-        .toArray()
-    : []
-
-  const branchMap = new Map(branchDocs.map((b: any) => [b._id.toString(), b.name as string]))
-
-  const branches: { branchId: string; branchName: string; stock: number }[] = inventories.map((inv: any) => ({
-    branchId:   inv.branchId?.toString(),
-    branchName: branchMap.get(inv.branchId?.toString()) || 'Main',
-    stock:      inv.stock ?? 0,
-  }))
-
-  return {
-    _id:          p._id.toString(),
-    productName:  p.productName  || '',
-    brand:        p.brand        || '',
-    model:        p.model        || '',
-    variant:      p.variant     || '',
-    category:     p.category     || '',
-    description:  p.description  || '',
-    sellingPrice: p.sellingPrice || 0,
-    stock:        p.stock        || 0,
-    images:       Array.isArray(p.images) ? p.images : [],
-    branches,
-  }
+  const stockMap = await loadInventoryMap(conn, ownerId, [oid])
+  return mapProduct(p, stockMap.get(id) ?? [])
 }
 
 const cachedProductById = unstable_cache(
@@ -485,45 +597,92 @@ export async function getProductById(
   return cachedProductById(id)
 }
 
-// ── Prerender helper — product ids for generateStaticParams ──────────────────
-// Cached so builds and regenerations share one query; failures degrade to an
-// empty list (build still succeeds without DB access, pages render on demand).
-const cachedTopProductIds = unstable_cache(
-  async (limit: number) => {
+// ── Search index ──────────────────────────────────────────────────────────────
+async function buildSearchIndexDirect(
+  mongoUri: string,
+  mongoUriFallback: string
+): Promise<SearchIndexItem[]> {
+  const conn    = await connectTenant(mongoUri, mongoUriFallback)
+  const ownerId = await getOwnerId(conn, mongoUri)
+  if (!ownerId) return []
+
+  const raw = await conn.db!.collection('products')
+    .find({ userId: ownerId })
+    .project({ _id: 1, productName: 1, brand: 1, model: 1, variant: 1, category: 1, sellingPrice: 1, images: { $slice: ['$images', 1] } })
+    .sort({ productName: 1 })
+    .toArray()
+
+  const emptyMap = new Map<string, BranchStock[]>()
+  const groups   = groupDocs(raw, emptyMap)
+
+  return groups.map(g => ({
+    brand:       g.brand,
+    model:       g.model,
+    productName: g.productName,
+    variants:    [...new Set(g.variants.map(v => v.variant).filter(Boolean))].join(', '),
+    category:    g.category,
+    priceMin:    g.priceMin,
+    priceMax:    g.priceMax,
+    image:       g.primaryImage && !g.primaryImage.startsWith('data:') ? g.primaryImage : null,
+  }))
+}
+
+const cachedSearchIndex = unstable_cache(
+  async () => {
+    const tenant = await getTenantBySlug(SHOP)
+    if (!tenant) return []
+    return buildSearchIndexDirect(tenant.mongoUri, tenant.mongoUriFallback)
+  },
+  ['catalog', 'search-index'],
+  { tags: ['catalog'], revalidate: 3600 }
+)
+
+export async function getSearchIndex(): Promise<SearchIndexItem[]> {
+  return cachedSearchIndex()
+}
+
+// ── Prerender helper — top brand+model pairs for generateStaticParams ─────────
+export interface GroupKey { brand: string; model: string }
+
+const cachedTopGroupKeys = unstable_cache(
+  async (limit: number): Promise<GroupKey[]> => {
     try {
       const tenant = await getTenantBySlug(SHOP)
       if (!tenant) return []
-      const conn = await connectTenant(tenant.mongoUri, tenant.mongoUriFallback)
+      const conn    = await connectTenant(tenant.mongoUri, tenant.mongoUriFallback)
       const ownerId = await getOwnerId(conn, tenant.mongoUri)
       if (!ownerId) return []
+
       const docs = await conn.db!.collection('products')
-        .find({ userId: ownerId })
-        .project({ _id: 1 })
+        .find({ userId: ownerId, brand: { $ne: '' } })
+        .project({ _id: 0, brand: 1, model: 1 })
         .sort({ createdAt: -1 })
-        .limit(limit)
+        .limit(limit * 4)
         .toArray()
-      return docs.map((d: any) => d._id.toString())
+
+      const seen = new Set<string>()
+      const keys: GroupKey[] = []
+      for (const d of docs) {
+        const key = `${(d.brand || '').toLowerCase()}|||${(d.model || '').toLowerCase()}`
+        if (!seen.has(key)) {
+          seen.add(key)
+          keys.push({ brand: d.brand || '', model: d.model || '' })
+        }
+        if (keys.length >= limit) break
+      }
+      return keys
     } catch {
       return []
     }
   },
-  ['catalog', 'prerender-ids'],
+  ['catalog', 'prerender-keys'],
   { tags: ['catalog'], revalidate: 3600 }
 )
 
-export async function getTopProductIds(limit = 24): Promise<string[]> {
+export async function getTopGroupKeys(limit = 24): Promise<GroupKey[]> {
   try {
-    return await cachedTopProductIds(limit)
+    return await cachedTopGroupKeys(limit)
   } catch {
     return []
   }
-}
-
-// ── Brands and categories — served from the same cached facet scan ──────────
-export async function getBrandsAndCategories(
-  _mongoUri: string,
-  _mongoUriFallback: string
-): Promise<{ brands: string[]; categories: string[] }> {
-  const facets = await cachedFacets()
-  return { brands: facets.brands, categories: facets.categories }
 }

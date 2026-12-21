@@ -1,29 +1,28 @@
 'use client'
 
-// Recently Viewed row — persists lightweight product summaries in
-// localStorage and renders them through the standard ProductRow.
-// Cards open the quick-add modal; "View Full Details" inside the modal
-// leads to the full product page for accurate branch stock.
+// Recently Viewed — persists lightweight group summaries in localStorage
+// and renders them as a ProductRow. Keyed by brand+model for deduplication.
 
 import { useState, useEffect } from 'react'
 import { ProductRow } from '@/components/product-row'
-import type { Product } from '@/lib/products'
+import { productUrl, type ProductGroup } from '@/lib/products'
 
 export interface ViewedSummary {
-  _id:          string
-  productName:  string
   brand:        string
   model:        string
+  productName:  string
   variant:      string
   sellingPrice: number
+  priceMin:     number
+  priceMax:     number
   image:        string
 }
 
 const STORAGE_KEY = 'recently_viewed'
 const MAX_ENTRIES = 10
 
-interface Props {
-  current: ViewedSummary
+function dedupeKey(e: ViewedSummary) {
+  return `${e.brand.toLowerCase()}|||${e.model.toLowerCase()}`
 }
 
 function readList(): ViewedSummary[] {
@@ -37,9 +36,12 @@ function readList(): ViewedSummary[] {
   }
 }
 
-// Base64 images are skipped so localStorage stays well under quota
-function slim(entry: ViewedSummary): ViewedSummary {
-  return { ...entry, image: entry.image && !entry.image.startsWith('data:') ? entry.image : '' }
+function slim(e: ViewedSummary): ViewedSummary {
+  return { ...e, image: e.image && !e.image.startsWith('data:') ? e.image : '' }
+}
+
+interface Props {
+  current: ViewedSummary
 }
 
 export function RecentlyViewed({ current }: Props) {
@@ -47,42 +49,34 @@ export function RecentlyViewed({ current }: Props) {
 
   useEffect(() => {
     try {
-      const list = readList()
-        .filter(e => e && e._id !== current._id)
-        .map(slim)
-
+      const currentKey = dedupeKey(current)
+      const list = readList().filter(e => dedupeKey(e) !== currentKey).map(slim)
       const updated = [slim(current), ...list].slice(0, MAX_ENTRIES)
       localStorage.setItem(STORAGE_KEY, JSON.stringify(updated))
-
-      // Render everything except the product currently on screen
-      setOthers(updated.filter(e => e._id !== current._id).slice(0, 13))
-    } catch { /* storage unavailable — row simply hides */ }
+      setOthers(updated.filter(e => dedupeKey(e) !== currentKey).slice(0, 13))
+    } catch { /* storage unavailable */ }
   }, [current])
 
   if (others.length === 0) return null
 
-  // Synthesize Product objects for ProductRow — stock 1 lets the card show
-  // "Add" and the modal synthesise an 'In Store' branch for quick add;
-  // full accuracy lives on the product detail page.
-  const products: Product[] = others.map(e => ({
-    _id:          e._id,
+  // Synthesise ProductGroup objects — productUrl is computed from brand+model
+  const groups: ProductGroup[] = others.map(e => ({
     productName:  e.productName || '',
-    brand:        e.brand  || '',
-    model:        e.model  || '',
-    variant:      e.variant || '',
+    brand:        e.brand       || '',
+    model:        e.model       || '',
     category:     '',
-    description:  '',
-    sellingPrice: e.sellingPrice || 0,
-    stock:        1,
-    images:       e.image ? [e.image] : [],
-    branches:     [],
+    priceMin:     e.priceMin    ?? e.sellingPrice ?? 0,
+    priceMax:     e.priceMax    ?? e.sellingPrice ?? 0,
+    primaryImage: e.image       || '',
+    variants: [{
+      _id:          productUrl(e.brand, e.model),  // placeholder — only for display
+      variant:      e.variant  || '',
+      sellingPrice: e.sellingPrice ?? 0,
+      stock:        1,
+      images:       e.image ? [e.image] : [],
+      branches:     [],
+    }],
   }))
 
-  return (
-    <ProductRow
-      title="Recently Viewed"
-      products={products}
-      viewAllHref="/products"
-    />
-  )
+  return <ProductRow title="Recently Viewed" groups={groups} viewAllHref="/products" />
 }

@@ -1,14 +1,14 @@
 import { create } from 'zustand'
-import type { Product } from '@/lib/products'
+import type { ProductGroup } from '@/lib/products'
 
 interface ProductModalStore {
-  product:    Product | null
-  openModal:  (product: Product) => void
+  group:      ProductGroup | null
+  openModal:  (group: ProductGroup) => void
   closeModal: () => void
 }
 
 export const useProductModal = create<ProductModalStore>(set => ({
-  product:    null,
-  openModal:  (product) => set({ product }),
-  closeModal: ()        => set({ product: null }),
+  group:      null,
+  openModal:  (group) => set({ group }),
+  closeModal: ()      => set({ group: null }),
 }))

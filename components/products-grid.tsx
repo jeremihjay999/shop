@@ -1,17 +1,17 @@
 'use client'
 
-import { useState, useEffect, useTransition, useCallback } from 'react'
+import { useState, useEffect, useTransition } from 'react'
 import { useSearchParams, useRouter } from 'next/navigation'
 import { Loader2, X, SlidersHorizontal } from 'lucide-react'
 import { ProductCard } from '@/components/product-card'
-import type { Product } from '@/lib/products'
+import type { ProductGroup, ProductGroupPage } from '@/lib/products'
 import { cn } from '@/lib/utils'
 
 interface Props {
-  initialProducts: Product[]
-  initialTotal:    number
-  categories:      string[]
-  brands:          string[]
+  initialGroups: ProductGroup[]
+  initialTotal:  number
+  categories:    string[]
+  brands:        string[]
 }
 
 const PAGE_LIMIT = 24
@@ -21,7 +21,7 @@ async function fetchPage(params: {
   category?: string
   search?:   string
   brand?:    string
-}): Promise<{ products: Product[]; total: number }> {
+}): Promise<ProductGroupPage> {
   const url = new URL('/api/products', window.location.origin)
   url.searchParams.set('page',  String(params.page))
   url.searchParams.set('limit', String(PAGE_LIMIT))
@@ -33,7 +33,7 @@ async function fetchPage(params: {
   return res.json()
 }
 
-export function ProductsGrid({ initialProducts, initialTotal, categories, brands }: Props) {
+export function ProductsGrid({ initialGroups, initialTotal, categories, brands }: Props) {
   const router       = useRouter()
   const searchParams = useSearchParams()
 
@@ -41,7 +41,7 @@ export function ProductsGrid({ initialProducts, initialTotal, categories, brands
   const urlSearch   = searchParams.get('search')   || ''
   const urlBrand    = searchParams.get('brand')    || ''
 
-  const [products,    setProducts]    = useState<Product[]>(initialProducts)
+  const [groups,      setGroups]      = useState<ProductGroup[]>(initialGroups)
   const [total,       setTotal]       = useState(initialTotal)
   const [page,        setPage]        = useState(1)
   const [loadingMore, setLoadingMore] = useState(false)
@@ -49,13 +49,12 @@ export function ProductsGrid({ initialProducts, initialTotal, categories, brands
   const [showMobile,  setShowMobile]  = useState(false)
   const [isPending,   startTransition] = useTransition()
 
-  const hasMore   = products.length < total
+  const hasMore   = groups.length < total
   const hasFilter = !!(urlCategory || urlSearch || urlBrand)
 
-  // Re-fetch when URL params change
   useEffect(() => {
     if (!hasFilter) {
-      setProducts(initialProducts)
+      setGroups(initialGroups)
       setTotal(initialTotal)
       setPage(1)
       return
@@ -69,7 +68,7 @@ export function ProductsGrid({ initialProducts, initialTotal, categories, brands
           search:   urlSearch   || undefined,
           brand:    urlBrand    || undefined,
         })
-        setProducts(data.products)
+        setGroups(data.groups)
         setTotal(data.total)
         setPage(1)
       } catch {
@@ -89,7 +88,7 @@ export function ProductsGrid({ initialProducts, initialTotal, categories, brands
         search:   urlSearch   || undefined,
         brand:    urlBrand    || undefined,
       })
-      setProducts(prev => [...prev, ...data.products])
+      setGroups(prev => [...prev, ...data.groups])
       setTotal(data.total)
       setPage(next)
     } catch { /* silent */ }
@@ -98,46 +97,31 @@ export function ProductsGrid({ initialProducts, initialTotal, categories, brands
 
   function setParam(key: string, value: string) {
     const p = new URLSearchParams(searchParams.toString())
-    if (value) p.set(key, value)
-    else p.delete(key)
+    if (value) p.set(key, value); else p.delete(key)
     router.push(`/products?${p.toString()}`)
   }
 
-  function clearAll() {
-    router.push('/products')
-  }
+  function clearAll() { router.push('/products') }
 
-  // ── Sidebar filter panel (shared between desktop sidebar and mobile drawer)
   function FilterPanel() {
     return (
       <div className="space-y-8">
-        {/* Categories */}
         {categories.length > 0 && (
           <div>
-            <p className="text-xs font-black tracking-widest uppercase text-gray-900 mb-3">
-              Category
-            </p>
+            <p className="text-xs font-black tracking-widest uppercase text-gray-900 mb-3">Category</p>
             <ul className="space-y-1.5">
               <li>
-                <button
-                  onClick={() => setParam('category', '')}
-                  className={cn(
-                    'w-full text-left text-sm py-1 transition-colors',
-                    !urlCategory ? 'font-bold text-black' : 'text-gray-500 hover:text-black'
-                  )}
-                >
+                <button onClick={() => setParam('category', '')}
+                  className={cn('w-full text-left text-sm py-1 transition-colors',
+                    !urlCategory ? 'font-bold text-black' : 'text-gray-500 hover:text-black')}>
                   All Categories
                 </button>
               </li>
               {categories.map(cat => (
                 <li key={cat}>
-                  <button
-                    onClick={() => setParam('category', cat)}
-                    className={cn(
-                      'w-full text-left text-sm py-1 transition-colors',
-                      urlCategory === cat ? 'font-bold text-black' : 'text-gray-500 hover:text-black'
-                    )}
-                  >
+                  <button onClick={() => setParam('category', cat)}
+                    className={cn('w-full text-left text-sm py-1 transition-colors',
+                      urlCategory === cat ? 'font-bold text-black' : 'text-gray-500 hover:text-black')}>
                     {cat}
                   </button>
                 </li>
@@ -146,33 +130,22 @@ export function ProductsGrid({ initialProducts, initialTotal, categories, brands
           </div>
         )}
 
-        {/* Brands */}
         {brands.length > 0 && (
           <div>
-            <p className="text-xs font-black tracking-widest uppercase text-gray-900 mb-3">
-              Brand
-            </p>
+            <p className="text-xs font-black tracking-widest uppercase text-gray-900 mb-3">Brand</p>
             <ul className="space-y-1.5">
               <li>
-                <button
-                  onClick={() => setParam('brand', '')}
-                  className={cn(
-                    'w-full text-left text-sm py-1 transition-colors',
-                    !urlBrand ? 'font-bold text-black' : 'text-gray-500 hover:text-black'
-                  )}
-                >
+                <button onClick={() => setParam('brand', '')}
+                  className={cn('w-full text-left text-sm py-1 transition-colors',
+                    !urlBrand ? 'font-bold text-black' : 'text-gray-500 hover:text-black')}>
                   All Brands
                 </button>
               </li>
               {brands.map(brand => (
                 <li key={brand}>
-                  <button
-                    onClick={() => setParam('brand', brand)}
-                    className={cn(
-                      'w-full text-left text-sm py-1 transition-colors',
-                      urlBrand === brand ? 'font-bold text-black' : 'text-gray-500 hover:text-black'
-                    )}
-                  >
+                  <button onClick={() => setParam('brand', brand)}
+                    className={cn('w-full text-left text-sm py-1 transition-colors',
+                      urlBrand === brand ? 'font-bold text-black' : 'text-gray-500 hover:text-black')}>
                     {brand}
                   </button>
                 </li>
@@ -186,41 +159,30 @@ export function ProductsGrid({ initialProducts, initialTotal, categories, brands
 
   return (
     <div className="flex gap-8">
-
-      {/* ── Desktop sidebar ──────────────────────────────────────────────── */}
       <aside className="hidden lg:block w-52 shrink-0 pt-1">
         <FilterPanel />
       </aside>
 
-      {/* ── Main content ─────────────────────────────────────────────────── */}
       <div className="flex-1 min-w-0 space-y-5">
-
         {/* Top bar */}
         <div className="flex items-center justify-between gap-3 flex-wrap">
           <div className="flex flex-wrap items-center gap-2">
-            {/* Active chips */}
             {urlCategory && (
               <span className="flex items-center gap-1 px-2.5 py-1 bg-black text-white text-xs font-semibold">
                 {urlCategory}
-                <button onClick={() => setParam('category', '')} className="hover:text-gray-300">
-                  <X size={11} />
-                </button>
+                <button onClick={() => setParam('category', '')} className="hover:text-gray-300"><X size={11} /></button>
               </span>
             )}
             {urlBrand && (
               <span className="flex items-center gap-1 px-2.5 py-1 bg-black text-white text-xs font-semibold">
                 {urlBrand}
-                <button onClick={() => setParam('brand', '')} className="hover:text-gray-300">
-                  <X size={11} />
-                </button>
+                <button onClick={() => setParam('brand', '')} className="hover:text-gray-300"><X size={11} /></button>
               </span>
             )}
             {urlSearch && (
               <span className="flex items-center gap-1 px-2.5 py-1 bg-black text-white text-xs font-semibold">
                 &ldquo;{urlSearch}&rdquo;
-                <button onClick={() => setParam('search', '')} className="hover:text-gray-300">
-                  <X size={11} />
-                </button>
+                <button onClick={() => setParam('search', '')} className="hover:text-gray-300"><X size={11} /></button>
               </span>
             )}
             {hasFilter && (
@@ -231,7 +193,6 @@ export function ProductsGrid({ initialProducts, initialTotal, categories, brands
           </div>
 
           <div className="flex items-center gap-3">
-            {/* Count */}
             <p className="text-sm text-gray-500">
               {isPending
                 ? <span className="flex items-center gap-1"><Loader2 size={12} className="animate-spin" /> Loading…</span>
@@ -240,8 +201,6 @@ export function ProductsGrid({ initialProducts, initialTotal, categories, brands
                   : `${total} product${total !== 1 ? 's' : ''}`
               }
             </p>
-
-            {/* Mobile filter toggle */}
             <button
               onClick={() => setShowMobile(v => !v)}
               className="lg:hidden flex items-center gap-1.5 px-3 py-2 border border-gray-300 text-xs font-bold tracking-widest uppercase hover:border-black transition-colors"
@@ -265,7 +224,7 @@ export function ProductsGrid({ initialProducts, initialTotal, categories, brands
         )}
 
         {/* Grid */}
-        {products.length === 0 && !isPending ? (
+        {groups.length === 0 && !isPending ? (
           <div className="text-center py-20 text-gray-400 border border-dashed border-gray-200">
             <p className="font-medium text-sm">No products found</p>
             {hasFilter && (
@@ -280,16 +239,12 @@ export function ProductsGrid({ initialProducts, initialTotal, categories, brands
               'grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-5 gap-4',
               isPending && 'opacity-60 pointer-events-none'
             )}>
-              {products.map(p => (
-                <ProductCard key={p._id} product={p} />
-              ))}
+              {groups.map(g => <ProductCard key={`${g.brand}|||${g.model}|||${g.variants[0]?._id ?? ''}`} group={g} />)}
             </div>
 
             {hasMore && (
               <div className="flex flex-col items-center gap-2 pt-4 pb-2">
-                <p className="text-xs text-gray-400">
-                  Showing {products.length} of {total}
-                </p>
+                <p className="text-xs text-gray-400">Showing {groups.length} of {total}</p>
                 <button
                   onClick={loadMore}
                   disabled={loadingMore}
@@ -297,7 +252,7 @@ export function ProductsGrid({ initialProducts, initialTotal, categories, brands
                 >
                   {loadingMore
                     ? <><Loader2 size={14} className="animate-spin" /> Loading…</>
-                    : `Load More — ${total - products.length} remaining`
+                    : `Load More — ${total - groups.length} remaining`
                   }
                 </button>
               </div>
