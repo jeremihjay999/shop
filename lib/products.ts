@@ -224,9 +224,13 @@ function mapProduct(p: any, branches: BranchStock[] = []): Product {
 }
 
 // ── Build one ProductGroup from a bucket of same-brand+model docs ─────────────
+// anchorId (when resolving via ?id=) pins the representative doc: the anchor
+// is the doc that backed the linking card, so sorting must not replace the
+// group's face between the listing render and the product page render.
 function buildGroup(
   docs: any[],
-  stockMap: Map<string, BranchStock[]>
+  stockMap: Map<string, BranchStock[]>,
+  anchorId = ''
 ): ProductGroup {
   // In-stock first, then price ascending
   const sorted = [...docs].sort((a, b) => {
@@ -236,6 +240,16 @@ function buildGroup(
     if (aStock === 0 && bStock > 0) return  1
     return (a.sellingPrice || 0) - (b.sellingPrice || 0)
   })
+
+  // Pin the anchor doc as the representative so the card title and the
+  // product-page title can never diverge.
+  if (anchorId) {
+    const idx = sorted.findIndex(d => d._id.toString() === anchorId)
+    if (idx > 0) {
+      const [anchorDoc] = sorted.splice(idx, 1)
+      sorted.unshift(anchorDoc)
+    }
+  }
 
   const rep      = sorted[0]
   const variants = sorted.map(d => mapVariant(d, stockMap.get(d._id.toString()) ?? []))
@@ -604,7 +618,7 @@ async function productGroupFromAnchor(
   if (!docs.length) docs = [anchor]
 
   const stockMap = await loadInventoryMap(conn, ownerId, docs.map(d => d._id))
-  return buildGroup(docs, stockMap)
+  return buildGroup(docs, stockMap, anchorId)
 }
 
 export async function getProductGroup(
