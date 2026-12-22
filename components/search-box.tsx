@@ -113,7 +113,7 @@ export function SearchBox({ variant = 'dark', onClose }: Props) {
   }
 
   function handleSelect(item: SearchIndexItem) {
-    navigate(productUrl(item.brand, item.model))
+    navigate(productUrl(item.brand, item.model, item.anchorId))
   }
 
   function handleSubmit(e: React.FormEvent) {
@@ -192,7 +192,7 @@ export function SearchBox({ variant = 'dark', onClose }: Props) {
 
             return (
               <button
-                key={`${item.brand}|||${item.model}|||${item.productName}`}
+                key={`${item.brand}|||${item.model}|||${item.productName}|||${item.anchorId}`}
                 type="button"
                 onMouseDown={() => handleSelect(item)}
                 className="w-full flex items-center gap-3 px-3 py-2.5 hover:bg-gray-50 transition-colors text-left border-b border-gray-100 last:border-0"

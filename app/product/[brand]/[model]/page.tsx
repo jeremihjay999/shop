@@ -21,7 +21,7 @@ const slug = process.env.SHOP_SLUG || 'shop'
 
 interface Props {
   params:       Promise<{ brand: string; model: string }>
-  searchParams: Promise<{ variant?: string }>
+  searchParams: Promise<{ variant?: string; id?: string }>
 }
 
 // Prerender the top groups at build time
@@ -39,23 +39,25 @@ function decodeSegment(s: string): string {
   try { return decodeURIComponent(s) } catch { return s }
 }
 
-// Request-scoped dedup between generateMetadata and the page body
-const loadGroup = cache(async (brandRaw: string, modelRaw: string) => {
+// Request-scoped dedup between generateMetadata and the page body.
+// anchorId (?id=) comes from the doc that backed the linking surface —
+// resolve from it first so the page always shows what the UI displayed.
+const loadGroup = cache(async (brandRaw: string, modelRaw: string, anchorId = '') => {
   const brand = decodeSegment(brandRaw)
   const model = decodeSegment(modelRaw)
   const tenant = await getTenantBySlug(slug)
   if (!tenant) return null
-  const group = await getProductGroup(tenant.mongoUri, tenant.mongoUriFallback, brand, model)
+  const group = await getProductGroup(tenant.mongoUri, tenant.mongoUriFallback, brand, model, anchorId)
   if (!group) return null
   return { tenant, group }
 })
 
 export async function generateMetadata({ params, searchParams }: Props): Promise<Metadata> {
   const { brand, model } = await params
-  const { variant }      = await searchParams
+  const { variant, id }  = await searchParams
 
   // Next.js decodes route params automatically
-  const data = await loadGroup(brand, model)
+  const data = await loadGroup(brand, model, id)
   if (!data) return { title: 'Product Not Found' }
 
   const { tenant, group } = data
@@ -71,16 +73,16 @@ export async function generateMetadata({ params, searchParams }: Props): Promise
     description: `${group.brand} ${group.model} ${activeVariant.variant}`.trim()
       || `Buy ${group.productName} at ${tenant.shopName}.`,
     openGraph: ogImage ? { images: [ogImage] } : undefined,
-    alternates: { canonical: productUrl(group.brand, group.model) },
+    alternates: { canonical: productUrl(group.brand, group.model, group.variants[0]?._id ?? '') },
   }
 }
 
 export default async function ProductPage({ params, searchParams }: Props) {
   const { brand, model } = await params
-  const { variant }      = await searchParams
+  const { variant, id }   = await searchParams
 
   // Next.js decodes dynamic segments; pass them directly to the query
-  const data = await loadGroup(brand, model)
+  const data = await loadGroup(brand, model, id)
   if (!data) notFound()
   const { tenant, group } = data
 
@@ -94,19 +96,23 @@ export default async function ProductPage({ params, searchParams }: Props) {
       : Promise.resolve(null),
   ])
 
-  const thisUrl = productUrl(group.brand, group.model)
+  // Self-exclusion by group key (brand+model), not by URL string — URLs now
+  // carry ?id= anchors, so string comparison would let the current product
+  // reappear in its own related rows.
+  const groupKeyOf = (g: ProductGroup) => `${g.brand.toLowerCase()}|||${g.model.toLowerCase()}`
+  const thisKey    = groupKeyOf(group)
 
   const related: ProductGroup[] =
     categoryResult.status === 'fulfilled' && categoryResult.value
       ? categoryResult.value.groups
-          .filter(g => productUrl(g.brand, g.model) !== thisUrl)
+          .filter(g => groupKeyOf(g) !== thisKey)
           .slice(0, 13)
       : []
 
   const sameBrand: ProductGroup[] =
     brandResult.status === 'fulfilled' && brandResult.value
       ? brandResult.value.groups
-          .filter(g => productUrl(g.brand, g.model) !== thisUrl && g.brand === group.brand)
+          .filter(g => groupKeyOf(g) !== thisKey && g.brand === group.brand)
           .slice(0, 13)
       : []
 
@@ -125,6 +131,7 @@ export default async function ProductPage({ params, searchParams }: Props) {
   const recentEntry = {
     brand:        group.brand,
     model:        group.model,
+    anchorId:     group.variants[0]?._id ?? '',
     productName:  group.productName,
     variant:      activeVariant.variant,
     sellingPrice: activeVariant.sellingPrice,

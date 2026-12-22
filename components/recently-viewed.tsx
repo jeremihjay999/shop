@@ -5,11 +5,12 @@
 
 import { useState, useEffect } from 'react'
 import { ProductRow } from '@/components/product-row'
-import { productUrl, type ProductGroup } from '@/lib/products'
+import { type ProductGroup } from '@/lib/products'
 
 export interface ViewedSummary {
   brand:        string
   model:        string
+  anchorId:     string   // doc _id that backed the viewed group — resolves the link
   productName:  string
   variant:      string
   sellingPrice: number
@@ -22,7 +23,9 @@ const STORAGE_KEY = 'recently_viewed'
 const MAX_ENTRIES = 10
 
 function dedupeKey(e: ViewedSummary) {
-  return `${e.brand.toLowerCase()}|||${e.model.toLowerCase()}`
+  // Anchor id disambiguates brandless / blank-model entries that would
+  // otherwise collapse into the same brand+model key.
+  return `${e.brand.toLowerCase()}|||${e.model.toLowerCase()}|||${e.anchorId || ''}`
 }
 
 function readList(): ViewedSummary[] {
@@ -59,7 +62,8 @@ export function RecentlyViewed({ current }: Props) {
 
   if (others.length === 0) return null
 
-  // Synthesise ProductGroup objects — productUrl is computed from brand+model
+  // Synthesise ProductGroup objects — the variant _id carries the anchor so
+  // the row's card links resolve via ?id= just like listing cards do.
   const groups: ProductGroup[] = others.map(e => ({
     productName:  e.productName || '',
     brand:        e.brand       || '',
@@ -69,7 +73,7 @@ export function RecentlyViewed({ current }: Props) {
     priceMax:     e.priceMax    ?? e.sellingPrice ?? 0,
     primaryImage: e.image       || '',
     variants: [{
-      _id:          productUrl(e.brand, e.model),  // placeholder — only for display
+      _id:          e.anchorId || `${e.brand}|${e.model}|${e.productName}`,  // anchor for productUrl
       variant:      e.variant  || '',
       sellingPrice: e.sellingPrice ?? 0,
       stock:        1,

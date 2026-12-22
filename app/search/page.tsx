@@ -33,7 +33,7 @@ function ResultCard({ item, q }: { item: SearchIndexItem; q: string }) {
 
   return (
     <Link
-      href={productUrl(item.brand, item.model)}
+      href={productUrl(item.brand, item.model, item.anchorId)}
       className="bg-white border border-gray-200 hover:border-gray-400 hover:shadow-md transition-all flex flex-col group"
     >
       <div className="relative aspect-square bg-gray-50 overflow-hidden">
@@ -179,7 +179,7 @@ function SearchPageInner() {
 
         {hasQuery && results.length > 0 && (
           <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-4">
-            {results.map(item => <ResultCard key={`${item.brand}|||${item.model}|||${item.productName}`} item={item} q={query} />)}
+            {results.map(item => <ResultCard key={`${item.brand}|||${item.model}|||${item.productName}|||${item.anchorId}`} item={item} q={query} />)}
           </div>
         )}
       </div>

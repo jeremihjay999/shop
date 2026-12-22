@@ -56,17 +56,24 @@ export interface ProductGroup {
 // Build the product page path from brand + model.
 // Both segments are encodeURIComponent-encoded so special chars (spaces,
 // slashes, hyphens in model names like FC-TY501) survive the round-trip.
-// Products with no brand fall back to their first variant's _id so they
-// still get a reachable URL.
+// anchorId is the _id of the representative doc behind whatever surface
+// (card, search suggestion, recently-viewed entry) built the link. It rides
+// along as ?id= so the product page can resolve the exact group that was
+// displayed, even when brand/model are blank or ambiguous.
 export function productUrl(
   brand: string,
   model: string,
-  fallbackId = ''
+  anchorId = ''
 ): string {
-  if (!brand.trim()) return `/product/_/${encodeURIComponent(fallbackId)}`
-  const b = encodeURIComponent(brand.trim())
-  const m = encodeURIComponent(model.trim() || '_')
-  return `/product/${b}/${m}`
+  const b   = brand.trim()
+  const m   = model.trim()
+  const id  = anchorId.trim()
+
+  // Brandless docs keep the legacy singleton path — id rides in the model segment
+  if (!b) return `/product/_/${encodeURIComponent(id || m || '_')}`
+
+  const base = `/product/${encodeURIComponent(b)}/${encodeURIComponent(m || '_')}`
+  return id ? `${base}?id=${encodeURIComponent(id)}` : base
 }
 
 // ── Paged groups ──────────────────────────────────────────────────────────────
@@ -81,6 +88,7 @@ export interface ProductGroupPage {
 export interface SearchIndexItem {
   brand:        string
   model:        string
+  anchorId:     string   // representative doc _id — resolves the group on click
   productName:  string
   variants:     string   // all variant labels joined for scoring
   category:     string
@@ -540,12 +548,81 @@ async function productGroupDirect(
 const groupCache = new Map<string, CacheEntry>()
 const GROUP_TTL_MS = 3_600_000
 
+// Anchor-based resolution — the card, suggestion, or recently-viewed entry
+// that produced the link was itself built from a real doc. Start from that
+// doc and rebuild its group using the exact same key the listing surfaces
+// used (brand+model; brandless docs are singletons). Guarantees the page
+// shows what the UI showed, and never 404s while the doc still exists.
+async function productGroupFromAnchor(
+  mongoUri: string,
+  mongoUriFallback: string,
+  anchorId: string
+): Promise<ProductGroup | null> {
+  const conn = await connectTenant(mongoUri, mongoUriFallback)
+  const ownerId = await getOwnerId(conn, mongoUri)
+  if (!ownerId) return null
+
+  const proj = { projection: { buyingPrice: 0, wholeSale: 0 } }
+
+  let anchor: any
+  try {
+    anchor = await conn.db!.collection('products').findOne(
+      { _id: new mongoose.Types.ObjectId(anchorId), userId: ownerId },
+      proj
+    ) as any
+  } catch {
+    return null
+  }
+  if (!anchor) return null
+
+  const brand = (anchor.brand || '').trim()
+  const model = (anchor.model || '').trim()
+
+  let docs: any[]
+
+  if (!brand) {
+    // Matches listing grouping — brandless docs stay singletons
+    docs = [anchor]
+  } else if (model) {
+    docs = await conn.db!.collection('products')
+      .find({
+        userId: ownerId,
+        brand:  { $regex: `^${escapeRegex(brand)}$`, $options: 'i' },
+        model:  { $regex: `^${escapeRegex(model)}$`, $options: 'i' },
+      }, proj)
+      .toArray()
+  } else {
+    docs = await conn.db!.collection('products')
+      .find({
+        userId: ownerId,
+        brand:  { $regex: `^${escapeRegex(brand)}$`, $options: 'i' },
+        $or: [{ model: '' }, { model: { $exists: false } }],
+      }, proj)
+      .toArray()
+  }
+
+  if (!docs.length) docs = [anchor]
+
+  const stockMap = await loadInventoryMap(conn, ownerId, docs.map(d => d._id))
+  return buildGroup(docs, stockMap)
+}
+
 export async function getProductGroup(
   _mongoUri: string,
   _mongoUriFallback: string,
   brand: string,
-  model: string
+  model: string,
+  anchorId = ''
 ): Promise<ProductGroup | null> {
+  const id = anchorId.trim()
+  if (id && /^[0-9a-f]{24}$/i.test(id)) {
+    return memoCached(groupCache, `anchor:${id}`, async () => {
+      const tenant = await getTenantBySlug(SHOP)
+      if (!tenant) return null
+      return productGroupFromAnchor(tenant.mongoUri, tenant.mongoUriFallback, id)
+    })
+  }
+
   const resolvedBrand = brand === '_' ? '' : brand
   const resolvedModel = model === '_' ? '' : model
   const key = `${resolvedBrand.toLowerCase()}|||${resolvedModel.toLowerCase()}`
@@ -618,6 +695,7 @@ async function buildSearchIndexDirect(
   return groups.map(g => ({
     brand:       g.brand,
     model:       g.model,
+    anchorId:    g.variants[0]?._id ?? '',
     productName: g.productName,
     variants:    [...new Set(g.variants.map(v => v.variant).filter(Boolean))].join(', '),
     category:    g.category,
